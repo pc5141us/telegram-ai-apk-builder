@@ -1,0 +1,90 @@
+name: Build Android APK for Telegram Bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: 'Android App display name'
+        required: true
+        default: 'AI App'
+      app_slug:
+        description: 'Output APK filename slug'
+        required: true
+        default: 'ai-app'
+      chat_id:
+        description: 'Telegram chat ID to receive the compiled APK'
+        required: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Apply App Name to strings.xml
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+        run: |
+          python3 - <<'PY'
+          import os, xml.sax.saxutils as sax
+          name = os.environ.get("APP_NAME", "AI App").strip()[:40] or "AI App"
+          escaped = sax.escape(name).replace("'", "\\'")
+          xml = f'<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">{escaped}</string>\n</resources>\n'
+          with open("android-builder/app/src/main/res/values/strings.xml", "w", encoding="utf-8") as f:
+              f.write(xml)
+          PY
+
+      - name: Build Debug APK
+        run: gradle -p android-builder assembleDebug --no-daemon
+
+      - name: Prepare named APK
+        env:
+          APP_SLUG: ${{ inputs.app_slug }}
+        run: |
+          SAFE_SLUG=$(echo "$APP_SLUG" | tr -cd 'a-zA-Z0-9_-')
+          SAFE_SLUG=${SAFE_SLUG:-ai-app}
+          cp android-builder/app/build/outputs/apk/debug/app-debug.apk "${SAFE_SLUG}.apk"
+          echo "APK_FILE=${SAFE_SLUG}.apk" >> "$GITHUB_ENV"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_FILE }}
+          path: ${{ env.APK_FILE }}
+          retention-days: 7
+
+      - name: Send APK to Telegram chat
+        if: ${{ secrets.TELEGRAM_BOT_TOKEN != '' && inputs.chat_id != '' }}
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ inputs.chat_id }}
+          APP_NAME: ${{ inputs.app_name }}
+          APK_FILE: ${{ env.APK_FILE }}
+        run: |
+          curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" \
+            -F "chat_id=${CHAT_ID}" \
+            -F "document=@${APK_FILE}" \
+            -F "caption=✅ تم تجميع تطبيق الأندرويد بنجاح: ${APP_NAME} (ثبّت الملف مباشرة على هاتفك!)"
+
+      - name: Notify Telegram on build failure
+        if: ${{ failure() && secrets.TELEGRAM_BOT_TOKEN != '' && inputs.chat_id != '' }}
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ inputs.chat_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+            -d "chat_id=${CHAT_ID}" \
+            --data-urlencode "text=⚠️ فشل تجميع ملف APK على GitHub Actions. راجع السجل: ${RUN_URL}"

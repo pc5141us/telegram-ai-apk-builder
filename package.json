@@ -1,12 +1,15 @@
 {
   "name": "telegram-ai-bot",
   "private": true,
+  "type": "module",
   "devDependencies": {
     "@tgcloud/cli": "^0.3.0"
   },
   "scripts": {
     "deploy": "tgcloud push",
+    "migrate": "tgcloud migrate",
     "status": "tgcloud status",
-    "run": "tgcloud run"
+    "run": "tgcloud run",
+    "test": "node --import ./test/mock-sdk-loader.mjs --test test/bot.test.mjs"
   }
 }

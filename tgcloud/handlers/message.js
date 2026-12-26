@@ -1,13 +1,17 @@
-// handlers/message.js — runs on each `message` update. The file name is the
-// Telegram update type; the platform calls the default export with the matching
-// payload (here, a Message). The full update is available as `ctx.update`.
+import { handleCommand, parseCommand } from '../lib/commands.js';
+import { handleChatMessage } from '../lib/chat.js';
 
-import { api } from 'sdk';
+export default async function (message) {
+  if (!message?.chat?.id || message.from?.is_bot) return;
 
-export default async function (message, ctx) {
-  // Echo the text back — replace with your own logic.
-  await api.sendMessage({
-    chat_id: message.chat.id,
-    text: `You said: ${message.text ?? '(no text)'}`,
-  });
+  const text = (message.text ?? '').trim();
+  if (text.startsWith('/')) {
+    const parsed = parseCommand(text);
+    if (parsed) {
+      await handleCommand(message, parsed.command, parsed.args);
+      return;
+    }
+  }
+
+  await handleChatMessage(message);
 }
