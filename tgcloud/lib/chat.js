@@ -96,14 +96,6 @@ export async function handleChatMessage(message) {
   // 1. Voice-to-Voice path when user sends a voice note or audio file.
   if (message.voice || message.audio) {
     const apiKey = await getKey('openrouter');
-    if (!apiKey) {
-      await api.sendMessage({
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: '🔑 احفظ مفتاح OpenRouter المجاني أولاً:\n<code>/setkey openrouter sk-or-...</code>',
-      });
-      return;
-    }
     try {
       await handleVoiceMessage(message, apiKey);
     } catch (err) {
@@ -140,15 +132,6 @@ export async function handleChatMessage(message) {
   }
 
   const apiKey = await getKey('openrouter');
-  if (!apiKey) {
-    await api.sendMessage({
-      chat_id: chatId,
-      parse_mode: 'HTML',
-      text: '🔑 أرسل <code>/setkey openrouter sk-or-v1-...</code> هنا في الخاص أولاً (مفتاح مجاني بدون بطاقة).',
-    });
-    return;
-  }
-
   await api.sendChatAction({ chat_id: chatId, action: 'typing' }).catch(() => {});
 
   try {

@@ -86,21 +86,20 @@ export async function sendLongReply(api, chatId, rawMarkdown, extra = {}) {
 }
 
 export function buildMainView(settings, session, messageCount, keys) {
-  const warn = keys.openrouter
-    ? ''
-    : '\n\n⚠️ <b>ابدأ بحفظ مفتاح OpenRouter المجاني:</b>\n<code>/setkey openrouter sk-or-v1-...</code>';
+  const aiStatus = keys.openrouter
+    ? escapeHtml(getModelLabel(settings.model))
+    : '🆓 مجاني فوري (بدون مفتاح!)';
 
   const text =
     '🤖 <b>المساعد الذكي الشامل (مجاني 100%)</b>\n\n' +
     `📂 <b>الجلسة النشطة:</b> ${escapeHtml(session.title)} (${messageCount} رسالة)\n` +
-    `🧠 <b>النموذج:</b> ${escapeHtml(getModelLabel(settings.model))}\n` +
+    `🧠 <b>الذكاء الاصطناعي:</b> ${aiStatus}\n` +
     `🎙 <b>الصوت:</b> ${escapeHtml(settings.voiceId || 'fahad')}\n\n` +
-    'أرسل <b>نصاً</b>، <b>صورة</b>، أو <b>رسالة صوتية</b> (وسأرد عليك بالصوت!)، أو استخدم الأوامر:\n' +
+    'أرسل <b>نصاً</b>، <b>صورة</b>، أو <b>رسالة صوتية</b> مباشرة، أو استخدم الأوامر:\n' +
     '• <code>/img وصف</code> — توليد صورة مجاناً\n' +
     '• <code>/video وصف</code> — توليد فيديو\n' +
     '• <code>/site وصف</code> — بناء موقع ويب كامل\n' +
-    '• <code>/android وصف</code> — بناء تطبيق أندرويد APK' +
-    warn;
+    '• <code>/android وصف</code> — بناء تطبيق أندرويد APK';
 
   return {
     text,
@@ -173,20 +172,21 @@ export function buildVoicesView(currentVoice) {
 }
 
 export function buildToolsView(keys) {
-  const ok = (v) => (v ? '✅ جاهز' : '🔑 يحتاج مفتاح مجاني');
+  const ok = (v) => (v ? '✅ جاهز' : '🔑 اختياري (مفتاح مجاني)');
   return {
     text:
       '🧰 <b>أدوات المساعد الشامل (مجانية 100%)</b>\n\n' +
-      `• <b>توليد الصور:</b> ✅ يعمل مجاناً فوراً (<code>/img وصف</code>)\n` +
-      `• <b>المواقع:</b> ${ok(keys.openrouter)} (<code>/site وصف الموقع</code>)\n` +
+      `• <b>الدردشة والصور والمواقع:</b> ✅ يعمل فوراً بدون مفتاح!\n` +
+      `• <b>توليد الصور:</b> ✅ يعمل فوراً (<code>/img وصف</code>)\n` +
+      `• <b>المواقع:</b> ✅ يعمل فوراً (<code>/site وصف الموقع</code>)\n` +
       `• <b>الرد الصوتي:</b> ${ok(keys.groq)} (أرسل رسالة صوتية مباشرة)\n` +
       `• <b>الفيديو:</b> ${ok(keys.pollinations)} (<code>/video وصف الفيديو</code>)\n` +
       `• <b>تطبيقات أندرويد APK:</b> ${keys.github ? `✅ مربوط بـ <code>${escapeHtml(keys.githubRepo)}</code>` : '⚠️ يعطي معاينة HTML + يبني APK بعد ربط GitHub'}\n\n` +
-      '<b>أوامر ربط المفاتيح المجانية (في الخاص فقط):</b>\n' +
-      '• <code>/setkey openrouter sk-or-...</code>\n' +
-      '• <code>/setkey groq gsk_...</code>\n' +
-      '• <code>/setkey pollinations sk_...</code>\n' +
-      '• <code>/setgithub user/repo ghp_...</code>',
+      '<b>أوامر المفاتيح الاختيارية (في الخاص فقط):</b>\n' +
+      '• <code>/setkey openrouter sk-or-...</code> (نماذج إضافية)\n' +
+      '• <code>/setkey groq gsk_...</code> (للصوت)\n' +
+      '• <code>/setkey pollinations sk_...</code> (للفيديو)\n' +
+      '• <code>/setgithub user/repo ghp_...</code> (لبناء APK)',
     reply_markup: {
       inline_keyboard: [[{ text: '⬅️ رجوع', callback_data: 'ui:main' }]],
     },

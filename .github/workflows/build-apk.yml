@@ -67,25 +67,30 @@ jobs:
           retention-days: 7
 
       - name: Send APK to Telegram chat
-        if: ${{ secrets.TELEGRAM_BOT_TOKEN != '' && inputs.chat_id != '' }}
+        if: ${{ inputs.chat_id != '' }}
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ inputs.chat_id }}
           APP_NAME: ${{ inputs.app_name }}
           APK_FILE: ${{ env.APK_FILE }}
         run: |
+          if [ -z "$BOT_TOKEN" ]; then
+            echo "TELEGRAM_BOT_TOKEN secret is not set; skipping Telegram delivery."
+            exit 0
+          fi
           curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" \
             -F "chat_id=${CHAT_ID}" \
             -F "document=@${APK_FILE}" \
             -F "caption=✅ تم تجميع تطبيق الأندرويد بنجاح: ${APP_NAME} (ثبّت الملف مباشرة على هاتفك!)"
 
       - name: Notify Telegram on build failure
-        if: ${{ failure() && secrets.TELEGRAM_BOT_TOKEN != '' && inputs.chat_id != '' }}
+        if: ${{ failure() && inputs.chat_id != '' }}
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ inputs.chat_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          if [ -z "$BOT_TOKEN" ]; then exit 0; fi
           curl -fsS -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
             -d "chat_id=${CHAT_ID}" \
             --data-urlencode "text=⚠️ فشل تجميع ملف APK على GitHub Actions. راجع السجل: ${RUN_URL}"

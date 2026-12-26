@@ -150,16 +150,25 @@ export async function askOpenRouter({
     chatMessages.push({ role: 'user', content: userText });
   }
 
-  const res = await fetch(OPENROUTER_API_URL, {
+  const useOpenRouter = Boolean(apiKey && apiKey.trim());
+  const endpoint = useOpenRouter
+    ? OPENROUTER_API_URL
+    : 'https://text.pollinations.ai/openai';
+
+  const headers = {
+    'Content-Type': 'application/json',
+  };
+  if (useOpenRouter) {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
+    headers['HTTP-Referer'] = OPENROUTER_SITE_URL;
+    headers['X-Title'] = OPENROUTER_APP_NAME;
+  }
+
+  const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': OPENROUTER_SITE_URL,
-      'X-Title': OPENROUTER_APP_NAME,
-    },
+    headers,
     body: JSON.stringify({
-      model,
+      model: useOpenRouter ? model : 'openai',
       messages: chatMessages,
       max_tokens: maxTokens,
     }),
@@ -172,8 +181,9 @@ export async function askOpenRouter({
   } catch {}
 
   if (!res.ok) {
+    const provider = useOpenRouter ? 'OpenRouter' : 'Free AI';
     const err = new Error(
-      data?.error?.message || data?.message || `OpenRouter HTTP ${res.status}`
+      data?.error?.message || data?.message || `${provider} HTTP ${res.status}`
     );
     err.status = res.status;
     throw err;
@@ -184,7 +194,7 @@ export async function askOpenRouter({
 
   return {
     reply,
-    usedModel: data?.model || model,
+    usedModel: data?.model || (useOpenRouter ? model : 'pollinations-free'),
     usage: data?.usage || null,
   };
 }

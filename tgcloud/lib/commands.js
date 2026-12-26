@@ -259,11 +259,6 @@ export async function handleCommand(message, command, args) {
       });
     }
     const apiKey = await getKey('openrouter');
-    if (!apiKey) {
-      return send(chatId, '🔑 احفظ مفتاح OpenRouter المجاني أولاً:\n<code>/setkey openrouter sk-or-...</code>', {
-        parse_mode: 'HTML',
-      });
-    }
     await api.sendChatAction({ chat_id: chatId, action: 'upload_document' }).catch(() => {});
     try {
       const { settings } = await ensureActiveSession(chatId);
@@ -288,11 +283,6 @@ export async function handleCommand(message, command, args) {
       });
     }
     const apiKey = await getKey('openrouter');
-    if (!apiKey) {
-      return send(chatId, '🔑 احفظ مفتاح OpenRouter المجاني أولاً:\n<code>/setkey openrouter sk-or-...</code>', {
-        parse_mode: 'HTML',
-      });
-    }
     await api.sendChatAction({ chat_id: chatId, action: 'upload_document' }).catch(() => {});
     try {
       const { settings } = await ensureActiveSession(chatId);
