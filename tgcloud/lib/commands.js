@@ -271,7 +271,11 @@ export async function handleCommand(message, command, args) {
       });
     } catch (err) {
       console.error('buildWebsite error:', err);
-      await send(chatId, `⚠️ تعذّر بناء الموقع: ${err?.message || 'خطأ غير متوقع'}`);
+      const msg =
+        err?.code === 'SHARED_FREE_LIMIT'
+          ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً (بدون بطاقة) من console.groq.com/keys عبر /setkey groq gsk_... أو من openrouter.ai/keys عبر /setkey openrouter sk-or-...'
+          : `⚠️ تعذّر بناء الموقع: ${err?.message || 'خطأ غير متوقع'}`;
+      await send(chatId, msg);
     }
     return;
   }
@@ -320,7 +324,11 @@ export async function handleCommand(message, command, args) {
       }
     } catch (err) {
       console.error('buildAndroidApp error:', err);
-      await send(chatId, `⚠️ تعذّر بناء التطبيق: ${err?.message || 'خطأ غير متوقع'}`);
+      const msg =
+        err?.code === 'SHARED_FREE_LIMIT'
+          ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً (بدون بطاقة) من console.groq.com/keys عبر /setkey groq gsk_... أو من openrouter.ai/keys عبر /setkey openrouter sk-or-...'
+          : `⚠️ تعذّر بناء التطبيق: ${err?.message || 'خطأ غير متوقع'}`;
+      await send(chatId, msg);
     }
     return;
   }

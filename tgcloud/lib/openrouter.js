@@ -7,6 +7,13 @@ import {
 } from './config.js';
 import { getKey, setKeyForOwner } from './keys.js';
 
+const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_FREE_MODELS = [
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-20b',
+];
+
 const BASE64_CHARS =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -118,6 +125,48 @@ function extractReplyText(content) {
   return '';
 }
 
+async function callChatEndpoint(url, headers, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+
+  const rawBody = await res.text();
+  let data = null;
+  try {
+    data = JSON.parse(rawBody);
+  } catch {}
+
+  if (!res.ok) {
+    const err = new Error(data?.error?.message || data?.message || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+
+  const reply = extractReplyText(data?.choices?.[0]?.message?.content);
+  if (!reply) throw new Error('لم يُرجِع النموذج أي رد نصي.');
+  return { reply, usedModel: data?.model || body.model, usage: data?.usage || null };
+}
+
+async function callGroqFreeChat(groqKey, textMessages, maxTokens) {
+  let lastErr = null;
+  for (const groqModel of GROQ_FREE_MODELS) {
+    try {
+      return await callChatEndpoint(
+        GROQ_CHAT_URL,
+        { Authorization: `Bearer ${groqKey}` },
+        { model: groqModel, messages: textMessages, max_tokens: maxTokens }
+      );
+    } catch (err) {
+      lastErr = err;
+      if (err?.status === 429 || err?.status === 404 || err?.status === 400) continue;
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 export async function askOpenRouter({
   apiKey,
   model,
@@ -128,14 +177,14 @@ export async function askOpenRouter({
   imageMime = null,
   maxTokens = 2048,
 }) {
-  const chatMessages = [{ role: 'system', content: systemPrompt || DEFAULT_SYSTEM_PROMPT }];
-
+  const baseMessages = [{ role: 'system', content: systemPrompt || DEFAULT_SYSTEM_PROMPT }];
   for (const item of history) {
     if (item?.role && item?.content) {
-      chatMessages.push({ role: item.role, content: item.content });
+      baseMessages.push({ role: item.role, content: item.content });
     }
   }
 
+  const chatMessages = [...baseMessages];
   if (imageBytes) {
     const mime = imageMime || detectImageMime(imageBytes);
     const dataUrl = `data:${mime};base64,${uint8ArrayToBase64(imageBytes)}`;
@@ -150,51 +199,61 @@ export async function askOpenRouter({
     chatMessages.push({ role: 'user', content: userText });
   }
 
-  const useOpenRouter = Boolean(apiKey && apiKey.trim());
-  const endpoint = useOpenRouter
-    ? OPENROUTER_API_URL
-    : 'https://text.pollinations.ai/openai';
-
-  const headers = {
-    'Content-Type': 'application/json',
-  };
-  if (useOpenRouter) {
-    headers.Authorization = `Bearer ${apiKey.trim()}`;
-    headers['HTTP-Referer'] = OPENROUTER_SITE_URL;
-    headers['X-Title'] = OPENROUTER_APP_NAME;
+  // 1. OpenRouter (auto-falls back to openrouter/free if a paid model returns 402).
+  const orKey = (apiKey ?? '').trim();
+  if (orKey) {
+    const headers = {
+      Authorization: `Bearer ${orKey}`,
+      'HTTP-Referer': OPENROUTER_SITE_URL,
+      'X-Title': OPENROUTER_APP_NAME,
+    };
+    try {
+      return await callChatEndpoint(OPENROUTER_API_URL, headers, {
+        model,
+        messages: chatMessages,
+        max_tokens: maxTokens,
+      });
+    } catch (err) {
+      if (err?.status === 402 && model !== 'openrouter/free') {
+        return callChatEndpoint(OPENROUTER_API_URL, headers, {
+          model: 'openrouter/free',
+          messages: chatMessages,
+          max_tokens: maxTokens,
+        });
+      }
+      throw err;
+    }
   }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model: useOpenRouter ? model : 'openai',
-      messages: chatMessages,
-      max_tokens: maxTokens,
-    }),
-  });
+  // 2. Groq Free Tier (100% free, no credit card — handles chat, /site, /android, voice).
+  const groqKey = await getKey('groq');
+  if (groqKey && !imageBytes) {
+    return callGroqFreeChat(groqKey, chatMessages, maxTokens);
+  }
 
-  const rawBody = await res.text();
-  let data = null;
-  try {
-    data = JSON.parse(rawBody);
-  } catch {}
-
-  if (!res.ok) {
-    const provider = useOpenRouter ? 'OpenRouter' : 'Free AI';
-    const err = new Error(
-      data?.error?.message || data?.message || `${provider} HTTP ${res.status}`
+  // 3. Pollinations keyed endpoint (free Quest credits at enter.pollinations.ai).
+  const polliKey = await getKey('pollinations');
+  if (polliKey) {
+    return callChatEndpoint(
+      'https://gen.pollinations.ai/v1/chat/completions',
+      { Authorization: `Bearer ${polliKey}` },
+      { model: 'openai', messages: chatMessages, max_tokens: maxTokens }
     );
-    err.status = res.status;
+  }
+
+  // 4. Last-resort zero-key Pollinations Classic endpoint (subject to Telegram shared IP limits).
+  try {
+    return await callChatEndpoint(
+      'https://text.pollinations.ai/openai',
+      {},
+      { model: 'openai', messages: chatMessages, max_tokens: maxTokens }
+    );
+  } catch (err) {
+    if (err?.status === 402 || err?.status === 429 || err?.status === 503) {
+      const limitErr = new Error('SHARED_FREE_LIMIT');
+      limitErr.code = 'SHARED_FREE_LIMIT';
+      throw limitErr;
+    }
     throw err;
   }
-
-  const reply = extractReplyText(data?.choices?.[0]?.message?.content);
-  if (!reply) throw new Error('لم يُرجِع النموذج أي رد نصي.');
-
-  return {
-    reply,
-    usedModel: data?.model || (useOpenRouter ? model : 'pollinations-free'),
-    usage: data?.usage || null,
-  };
 }

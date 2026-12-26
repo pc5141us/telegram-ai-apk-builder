@@ -20,11 +20,22 @@ function pickPhotoSize(photos) {
 }
 
 function formatError(err) {
+  if (err?.code === 'SHARED_FREE_LIMIT') {
+    return (
+      '⚡ السيرفر المجاني بدون مفتاح وصل للحد المشترك على تليجرام.\n\n' +
+      'لتشغيل البوت مجاناً 100% بدون بطاقة بنكية (خلال 15 ثانية فقط):\n' +
+      '1️⃣ افتح console.groq.com/keys ← أنشئ مفتاحاً مجانياً ← أرسله هنا:\n' +
+      '/setkey groq gsk_...\n' +
+      '(مفتاح واحد يشغّل الدردشة + الصوت + المواقع + APK!)\n\n' +
+      '2️⃣ أو افتح openrouter.ai/keys ← أنشئ مفتاحاً مجانياً ← أرسله هنا:\n' +
+      '/setkey openrouter sk-or-...'
+    );
+  }
   if (err?.code === 'NEEDS_GROQ_KEY') {
     return '🔑 لتشغيل الرسائل الصوتية والرد بالصوت مجاناً، احصل على مفتاح Groq (console.groq.com/keys) واحفظه عبر:\n/setkey groq gsk_...';
   }
   if (err?.status === 401) return '🔑 مفتاح API غير صالح. حدّثه عبر /setkey.';
-  if (err?.status === 402) return '💳 الرصيد غير كافٍ لهذا النموذج. استخدم /model openrouter/free المجاني.';
+  if (err?.status === 402) return '💳 الرصيد غير كافٍ لهذا النموذج. استخدم /model openrouter/free أو أضف مفتاح Groq المجاني عبر /setkey groq gsk_...';
   if (err?.status === 429) return '⏳ حد الطلبات المجاني ممتلئ مؤقتاً. انتظر لحظات وحاول مجدداً.';
   if (err?.status === 400 || err?.status === 404) {
     return `⚠️ النموذج رفض الطلب (${err.message}). جرّب نموذجاً آخر عبر /model.`;
