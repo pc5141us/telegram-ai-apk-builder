@@ -20,32 +20,29 @@ function pickPhotoSize(photos) {
 }
 
 export function formatError(err) {
-  if (err?.code === 'SHARED_FREE_LIMIT') {
+  if (err?.code === 'NEEDS_GEMINI_KEY') {
     return (
-      '⚡ السيرفر المجاني بدون مفتاح وصل للحد المشترك على تليجرام.\n\n' +
-      'للحصول على أعلى حد مجاني 100% بدون بطاقة بنكية (والتبديل التلقائي بينها):\n' +
-      '1️⃣ Gemini مجاني: aistudio.google.com/apikey ← /setkey gemini AIza...\n' +
-      '2️⃣ Cloudflare (10,000 نيورون يومياً): /setkey cf ACCOUNT_ID:TOKEN\n' +
-      '3️⃣ Groq (دردشة + صوت عربي): console.groq.com/keys ← /setkey groq gsk_...\n' +
-      '4️⃣ NVIDIA NIM: build.nvidia.com ← /setkey nvidia nvapi-...\n' +
-      '5️⃣ OpenRouter: openrouter.ai/keys ← /setkey openrouter sk-or-...'
+      '🔑 لتشغيل البوت على Google Gemini مجاناً:\n' +
+      '1️⃣ افتح aistudio.google.com/apikey ← أنشئ مفتاح API\n' +
+      '2️⃣ أرسله هنا في المحادثة الخاصة:\n' +
+      '/setkey AIza...'
     );
   }
-  if (err?.code === 'NEEDS_GROQ_KEY') {
-    return '🔑 لتشغيل الرسائل الصوتية والرد بالصوت مجاناً، احصل على مفتاح Groq (console.groq.com/keys) واحفظه عبر:\n/setkey groq gsk_...';
+  if (err?.status === 401 || (err?.status === 400 && /API key not valid/i.test(err?.message || ''))) {
+    return '🔑 مفتاح Google Gemini غير صالح. حدّثه عبر /setkey AIza...';
   }
-  if (err?.status === 401) return '🔑 مفتاح API غير صالح. حدّثه عبر /setkey.';
-  if (err?.status === 402) return '💳 الرصيد غير كافٍ لهذا النموذج. أضف مفاتيح مجانية عبر /setkey gemini أو /setkey cf أو استخدم /model openrouter/free.';
-  if (err?.status === 429) return '⏳ حد الطلبات المجاني ممتلئ مؤقتاً. أضف مزوّداً مجانياً إضافياً عبر /setkey (Gemini أو Cloudflare أو NVIDIA) للتبديل التلقائي!';
+  if (err?.status === 429) {
+    return '⏳ تم الوصول للحد المجاني المؤقت في Google Gemini. انتظر لحظات وحاول مجدداً (أو أضف مفتاح Google ثانٍ بفاصلة: /setkey key1,key2).';
+  }
   if (err?.status === 400 || err?.status === 404) {
-    return `⚠️ النموذج رفض الطلب (${err.message}). جرّب نموذجاً آخر عبر /model.`;
+    return `⚠️ رفض Google Gemini الطلب (${err.message}). جرّب نموذجاً آخر عبر /model.`;
   }
   return `⚠️ حدث خطأ:\n${err?.message || 'خطأ غير متوقع'}`;
 }
 
 // Executed inside background task `tasks/aiWorker.js` so long AI/STT/TTS calls never hit the 3s webhook handler timer.
 export async function processVoiceJob({ chatId, fileId, mimeType }) {
-  const apiKey = await getKey('openrouter');
+  const apiKey = await getKey('gemini');
   try {
     await api.sendChatAction({ chat_id: chatId, action: 'record_voice' }).catch(() => {});
 
@@ -74,7 +71,7 @@ export async function processVoiceJob({ chatId, fileId, mimeType }) {
 
     try {
       await api.sendChatAction({ chat_id: chatId, action: 'upload_voice' }).catch(() => {});
-      const audio = await synthesizeSpeech(reply, settings.voiceId || 'fahad');
+      const audio = await synthesizeSpeech(reply, settings.voiceId || 'Puck');
       await api.sendAudio({
         chat_id: chatId,
         audio: new InputFile(audio.bytes, `reply.${audio.ext}`, { type: audio.mime }),
@@ -96,7 +93,7 @@ export async function processVoiceJob({ chatId, fileId, mimeType }) {
 
 // Executed inside background task `tasks/aiWorker.js` so long AI replies never hit the 3s webhook handler timer.
 export async function processChatJob({ chatId, userText = '', imageFileId = null, imageMime = null }) {
-  const apiKey = await getKey('openrouter');
+  const apiKey = await getKey('gemini');
   try {
     await api.sendChatAction({ chat_id: chatId, action: 'typing' }).catch(() => {});
 

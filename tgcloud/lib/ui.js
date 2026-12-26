@@ -86,26 +86,17 @@ export async function sendLongReply(api, chatId, rawMarkdown, extra = {}) {
 }
 
 export function buildMainView(settings, session, messageCount, keys) {
-  const activeProviders = [
-    keys.gemini && 'Gemini',
-    keys.cloudflare && 'Cloudflare',
-    keys.groq && 'Groq',
-    keys.nvidia && 'NVIDIA',
-    keys.openrouter && 'OpenRouter',
-  ].filter(Boolean);
-
-  const aiStatus =
-    activeProviders.length > 0
-      ? `✅ تبديل تلقائي (${activeProviders.join(' + ')})`
-      : '🆓 وضع تجريبي (أضف Gemini أو Cloudflare أو Groq لمضاعفة الحدود مجاناً)';
+  const aiStatus = keys.gemini
+    ? `✅ Google Gemini (${getModelLabel(settings.model)})`
+    : '🔑 أرسل /setkey AIza... لتفعيل Google Gemini';
 
   const text =
-    '🤖 <b>المساعد الذكي الشامل (مجاني 100%)</b>\n\n' +
+    '🤖 <b>المساعد الذكي الشامل (Google Gemini)</b>\n\n' +
     `📂 <b>الجلسة النشطة:</b> ${escapeHtml(session.title)} (${messageCount} رسالة)\n` +
-    `🧠 <b>المزوّدات:</b> ${escapeHtml(aiStatus)}\n` +
-    `🎙 <b>الصوت:</b> ${escapeHtml(settings.voiceId || 'fahad')}\n\n` +
+    `🧠 <b>المحرك:</b> ${escapeHtml(aiStatus)}\n` +
+    `🎙 <b>الصوت:</b> ${escapeHtml(settings.voiceId || 'Puck')}\n\n` +
     'أرسل <b>نصاً</b>، <b>صورة</b>، أو <b>رسالة صوتية</b> مباشرة، أو استخدم الأوامر:\n' +
-    '• <code>/img وصف</code> — توليد صورة مجاناً\n' +
+    '• <code>/img وصف</code> — توليد صورة\n' +
     '• <code>/video وصف</code> — توليد فيديو\n' +
     '• <code>/site وصف</code> — بناء موقع ويب كامل\n' +
     '• <code>/android وصف</code> — بناء تطبيق أندرويد APK';
@@ -161,9 +152,9 @@ export function buildModelsView(currentModel) {
 
   return {
     text:
-      '🤖 <b>اختر نموذج الذكاء الاصطناعي</b>\n\n' +
+      '🤖 <b>اختر نموذج Google Gemini</b>\n\n' +
       `الحالي: <code>${escapeHtml(currentModel)}</code>\n` +
-      'أو حدد أي نموذج عبر: <code>/model provider/name</code>',
+      'أو حدد أي نموذج عبر: <code>/model gemini-3.5-flash-lite</code>',
     reply_markup: { inline_keyboard: rows },
   };
 }
@@ -175,24 +166,23 @@ export function buildVoicesView(currentVoice) {
   rows.push([{ text: '⬅️ رجوع', callback_data: 'ui:main' }]);
 
   return {
-    text: '🎙 <b>اختر صوت الرد التلقائي (العربي)</b>\nعند إرسال رسالة صوتية، يرد البوت بصوت عبر Groq المجاني.',
+    text: '🎙 <b>اختر صوت الرد التلقائي (Google Gemini TTS)</b>\nعند إرسال رسالة صوتية، يفهمها Gemini ويرد عليك بصوت عربي/إنجليزي تلقائياً.',
     reply_markup: { inline_keyboard: rows },
   };
 }
 
 export function buildToolsView(keys) {
-  const ok = (v) => (v ? '✅ جاهز' : '🔑 مفتاح مجاني');
+  const ok = (v) => (v ? '✅ جاهز' : '🔑 غير مفعّل');
   return {
     text:
-      '🧰 <b>أدوات ومزوّدات المساعد الشامل (مجانية 100%)</b>\n\n' +
-      `• <b>Gemini Free:</b> ${ok(keys.gemini)} (الأعلى مجاناً + صور)\n` +
-      `• <b>Cloudflare AI:</b> ${ok(keys.cloudflare)} (10,000 نيورون يومياً)\n` +
-      `• <b>Groq Free:</b> ${ok(keys.groq)} (300/يوم + رد صوتي عربي)\n` +
-      `• <b>NVIDIA NIM:</b> ${ok(keys.nvidia)} (نماذج DGX مجانية)\n` +
-      `• <b>OpenRouter Free:</b> ${ok(keys.openrouter)} (50/يوم + صور)\n` +
-      `• <b>الفيديو:</b> ${ok(keys.pollinations)} (<code>/video وصف</code>)\n` +
-      `• <b>أندرويد APK:</b> ${keys.github ? `✅ <code>${escapeHtml(keys.githubRepo)}</code>` : '🔑 <code>/setgithub</code>'}\n\n` +
-      '💡 أضف أكثر من مزوّد (أو أكثر من مفتاح بفاصلة <code>k1,k2</code>) وسيتبدّل البوت تلقائياً بينهم بحدود ضخمة!',
+      '🧰 <b>أدوات المساعد (يعمل على Google Gemini فقط)</b>\n\n' +
+      `• <b>الدردشة + تحليل الصور:</b> ${ok(keys.gemini)}\n` +
+      `• <b>الرسائل الصوتية (صوت ⇄ صوت):</b> ${ok(keys.gemini)}\n` +
+      `• <b>بناء المواقع (<code>/site</code>):</b> ${ok(keys.gemini)}\n` +
+      `• <b>توليد الصور (<code>/img</code>):</b> ✅ جاهز\n` +
+      `• <b>بناء أندرويد APK (<code>/android</code>):</b> ${keys.github ? `✅ <code>${escapeHtml(keys.githubRepo)}</code>` : '🔑 <code>/setgithub</code>'}\n` +
+      `• <b>الفيديو (<code>/video</code>):</b> ${keys.pollinations ? '✅ جاهز' : 'اختياري (<code>/setkey pollinations</code>)'}\n\n` +
+      '💡 يمكنك إضافة أكثر من مفتاح Google بفاصلة <code>key1,key2</code> عبر <code>/setkey</code> لمضاعفة الحد المجاني!',
     reply_markup: {
       inline_keyboard: [[{ text: '⬅️ رجوع', callback_data: 'ui:main' }]],
     },
@@ -202,12 +192,12 @@ export function buildToolsView(keys) {
 export function buildSettingsView(settings, session, messageCount, keys) {
   const flag = (v) => (v ? '✅' : '❌');
   const text =
-    '⚙️ <b>الإعدادات وحالة التبديل التلقائي المجاني</b>\n\n' +
+    '⚙️ <b>الإعدادات (وضع Google Gemini فقط)</b>\n\n' +
     `• <b>الجلسة:</b> ${escapeHtml(session.title)} (${messageCount} رسالة)\n` +
     `• <b>الذاكرة:</b> ${settings.memoryEnabled ? '✅ مفعّلة' : '⏸ معطّلة'}\n` +
-    `• <b>Gemini:</b> ${flag(keys.gemini)} | <b>Cloudflare:</b> ${flag(keys.cloudflare)} | <b>Groq:</b> ${flag(keys.groq)}\n` +
-    `• <b>NVIDIA:</b> ${flag(keys.nvidia)} | <b>OpenRouter:</b> ${flag(keys.openrouter)}\n` +
-    `• <b>Pollinations:</b> ${flag(keys.pollinations)} | <b>GitHub APK:</b> ${flag(keys.github)}`;
+    `• <b>النموذج:</b> <code>${escapeHtml(settings.model)}</code>\n` +
+    `• <b>Google Gemini:</b> ${flag(keys.gemini)}\n` +
+    `• <b>GitHub APK:</b> ${flag(keys.github)}`;
 
   return {
     text,

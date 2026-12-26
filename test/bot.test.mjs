@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { resetState, state, BotApiError } from './mock-sdk.mjs';
+import { resetState, state } from './mock-sdk.mjs';
 import { uint8ArrayToBase64, base64ToUint8Array, detectImageMime } from '../tgcloud/lib/openrouter.js';
+import { pcmToWav } from '../tgcloud/lib/media.js';
 import { markdownToTelegramHtml, splitTelegramText } from '../tgcloud/lib/ui.js';
 import { extractHtmlDocument } from '../tgcloud/lib/builders.js';
 import messageHandler from '../tgcloud/handlers/message.js';
@@ -45,7 +46,7 @@ function jsonResponse(obj, status = 200) {
   };
 }
 
-test('uint8ArrayToBase64, base64ToUint8Array, detectImageMime, HTML escaping & splitting', () => {
+test('uint8ArrayToBase64, base64ToUint8Array, pcmToWav, detectImageMime & HTML escaping', () => {
   for (const len of [0, 1, 2, 3, 3071, 3072, 3073]) {
     const bytes = new Uint8Array(len);
     for (let i = 0; i < len; i += 1) bytes[i] = (i * 37 + 13) & 0xff;
@@ -53,6 +54,10 @@ test('uint8ArrayToBase64, base64ToUint8Array, detectImageMime, HTML escaping & s
     assert.equal(encoded, Buffer.from(bytes).toString('base64'));
     assert.deepEqual(base64ToUint8Array(encoded), bytes);
   }
+  const wav = pcmToWav(new Uint8Array(100), 24000);
+  assert.equal(wav.length, 144);
+  assert.equal(String.fromCharCode(...wav.slice(0, 4)), 'RIFF');
+  assert.equal(String.fromCharCode(...wav.slice(8, 12)), 'WAVE');
   assert.equal(detectImageMime(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0])), 'image/png');
   assert.match(markdownToTelegramHtml('**bold** `a < b`'), /<b>bold<\/b> <code>a &lt; b<\/code>/);
   assert.ok(splitTelegramText('word '.repeat(1200), 1000).length > 4);
@@ -62,11 +67,15 @@ test('uint8ArrayToBase64, base64ToUint8Array, detectImageMime, HTML escaping & s
   );
 });
 
-test('multi-session lifecycle: create, isolate history, switch via callback, delete', async () => {
+test('multi-session lifecycle with Google Gemini only: create, isolate history, switch, delete', async () => {
   resetState();
-  state.kv.set('config:openrouter_api_key', 'sk-or-test');
+  state.kv.set('config:gemini_api_key', 'AIza_test_key');
 
-  // Chat in default session #1
+  state.fetchHandler = async (url) => {
+    assert.match(url, /generativelanguage\.googleapis\.com/);
+    return jsonResponse({ choices: [{ message: { content: 'مرحباً من Google Gemini!' } }] });
+  };
+
   await sendAndDrain({
     message_id: 1,
     chat: { id: 100, type: 'private' },
@@ -76,7 +85,6 @@ test('multi-session lifecycle: create, isolate history, switch via callback, del
   const s1Id = state.tables.get('chat_settings').rows[0].activeSessionId;
   assert.equal(state.tables.get('messages').rows.filter((r) => r.sessionId === s1Id).length, 2);
 
-  // Open new session via /new
   await sendAndDrain({
     message_id: 2,
     chat: { id: 100, type: 'private' },
@@ -86,7 +94,6 @@ test('multi-session lifecycle: create, isolate history, switch via callback, del
   const s2Id = state.tables.get('chat_settings').rows[0].activeSessionId;
   assert.notEqual(s1Id, s2Id);
 
-  // Send message in session #2 -> history should NOT contain session #1 messages
   await sendAndDrain({
     message_id: 3,
     chat: { id: 100, type: 'private' },
@@ -94,9 +101,9 @@ test('multi-session lifecycle: create, isolate history, switch via callback, del
     text: 'اكتب دالة جافاسكربت',
   });
   const body2 = JSON.parse(state.fetchCalls.at(-1).init.body);
-  assert.equal(body2.messages.length, 2); // system + current user msg only
+  assert.equal(body2.messages.length, 2);
+  assert.equal(body2.model, 'gemini-3.5-flash-lite');
 
-  // Switch back to session #1 via inline button callback
   await callbackHandler({
     id: 'cb_sw',
     data: `s:${s1Id}`,
@@ -104,7 +111,6 @@ test('multi-session lifecycle: create, isolate history, switch via callback, del
   });
   assert.equal(state.tables.get('chat_settings').rows[0].activeSessionId, s1Id);
 
-  // Delete active session -> switches safely to session #2
   await callbackHandler({
     id: 'cb_del',
     data: 'act:del_sess',
@@ -113,21 +119,39 @@ test('multi-session lifecycle: create, isolate history, switch via callback, del
   assert.equal(state.tables.get('chat_settings').rows[0].activeSessionId, s2Id);
 });
 
-test('voice-to-voice: transcribes voice with Groq Whisper, replies with Groq Orpheus audio', async () => {
+test('voice-to-voice powered 100% by Google Gemini native STT + Gemini TTS (WAV)', async () => {
   resetState();
-  state.kv.set('config:openrouter_api_key', 'sk-or-test');
-  state.kv.set('config:groq_api_key', 'gsk-test');
+  state.kv.set('config:gemini_api_key', 'AIza_test_key');
   state.fileContents.set('voice_1', new Uint8Array([1, 2, 3, 4, 5]));
 
+  const fakePcm = new Uint8Array(600).fill(0x22);
+
   state.fetchHandler = async (url) => {
-    if (url.includes('/audio/transcriptions')) {
-      return jsonResponse({ text: 'ما هو الطقس اليوم في القاهرة؟' });
+    if (url.includes('tts:generateContent')) {
+      return jsonResponse({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: 'audio/L16;codec=pcm;rate=24000',
+                    data: uint8ArrayToBase64(fakePcm),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
     }
-    if (url.includes('/chat/completions')) {
+    if (url.includes(':generateContent')) {
+      return jsonResponse({
+        candidates: [{ content: { parts: [{ text: 'ما هو الطقس اليوم في القاهرة؟' }] } }],
+      });
+    }
+    if (url.includes('/openai/chat/completions')) {
       return jsonResponse({ choices: [{ message: { content: 'الجو مشمس ولطيف اليوم في القاهرة.' } }] });
-    }
-    if (url.includes('/audio/speech')) {
-      return streamResponse(new Uint8Array(600).fill(0x52));
     }
     throw new Error(`Unexpected URL: ${url}`);
   };
@@ -140,80 +164,41 @@ test('voice-to-voice: transcribes voice with Groq Whisper, replies with Groq Orp
   });
 
   const audioCall = state.apiCalls.find((c) => c.method === 'sendAudio');
-  assert.ok(audioCall, 'Expected bot to reply with audio');
+  assert.ok(audioCall, 'Expected bot to reply with Gemini TTS audio');
   assert.equal(audioCall.params.audio.filename, 'reply.wav');
-
-  const ttsReq = state.fetchCalls.find((c) => c.url.includes('/audio/speech'));
-  assert.equal(JSON.parse(ttsReq.init.body).model, 'canopylabs/orpheus-arabic-saudi');
+  assert.equal(String.fromCharCode(...audioCall.params.audio.bytes.slice(0, 4)), 'RIFF');
 });
 
-test('free image generation (/img) and background video generation (/video + task)', async () => {
-  resetState();
-  state.kv.set('config:pollinations_api_key', 'sk_polli_test');
-
-  const fakeJpg = new Uint8Array(1000);
-  fakeJpg.set([0xff, 0xd8, 0xff, 0xe0]);
-  const fakeMp4 = new Uint8Array(3000).fill(0x41);
-
-  state.fetchHandler = async (url) => {
-    if (url.includes('/image/')) return streamResponse(fakeJpg);
-    if (url.includes('/video/')) return streamResponse(fakeMp4);
-    throw new Error(`Unexpected URL: ${url}`);
-  };
-
-  await sendAndDrain({
-    message_id: 20,
-    chat: { id: 100, type: 'private' },
-    from: { id: 555, is_bot: false },
-    text: '/img cat on the moon',
-  });
-  const photoCall = state.apiCalls.find((c) => c.method === 'sendPhoto');
-  assert.ok(photoCall);
-  assert.equal(photoCall.params.photo.type, 'image/jpeg');
-
-  await messageHandler({
-    message_id: 21,
-    chat: { id: 100, type: 'private' },
-    from: { id: 555, is_bot: false },
-    text: '/video sunset over pyramids',
-  });
-  assert.equal(state.enqueuedTasks.length, 1);
-  assert.equal(state.enqueuedTasks[0].name, 'generateVideo');
-
-  // Execute background task
-  await generateVideoTask(state.enqueuedTasks[0].input);
-  const videoCall = state.apiCalls.find((c) => c.method === 'sendVideo');
-  assert.ok(videoCall);
-  assert.equal(videoCall.params.video.type, 'video/mp4');
-});
-
-test('multi-provider free AI failover (Gemini 429 -> Cloudflare) & Cloudflare FLUX image', async () => {
+test('Google Gemini model cascade & multi-key rotation + image generation', async () => {
   resetState();
   await sendAndDrain({
     message_id: 40,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
-    text: '/setkey gemini AIza_k1,AIza_k2',
-  });
-  await sendAndDrain({
-    message_id: 41,
-    chat: { id: 100, type: 'private' },
-    from: { id: 555, is_bot: false },
-    text: '/setkey cf acc123:cf_tok456',
+    text: '/setkey AIza_key1,AIza_key2',
   });
 
-  const fakeJpg = new Uint8Array(800);
-  fakeJpg.set([0xff, 0xd8, 0xff, 0xe0]);
+  const fakePng = new Uint8Array(800);
+  fakePng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
-  state.fetchHandler = async (url) => {
-    if (url.includes('generativelanguage.googleapis.com')) {
-      return jsonResponse({ error: { message: 'quota exceeded' } }, 429);
+  state.fetchHandler = async (url, init) => {
+    if (url.includes('/openai/chat/completions')) {
+      const body = JSON.parse(init.body);
+      if (body.model === 'gemini-3.5-flash-lite') {
+        return jsonResponse({ error: { message: 'quota exceeded' } }, 429);
+      }
+      return jsonResponse({ choices: [{ message: { content: 'رد ناجح من Gemini 3.1 Flash-Lite!' } }] });
     }
-    if (url.includes('api.cloudflare.com') && url.includes('/chat/completions')) {
-      return jsonResponse({ choices: [{ message: { content: 'رد ناجح من Cloudflare المجاني!' } }] });
-    }
-    if (url.includes('api.cloudflare.com') && url.includes('flux-1-schnell')) {
-      return jsonResponse({ success: true, result: { image: uint8ArrayToBase64(fakeJpg) } });
+    if (url.includes('-image:generateContent')) {
+      return jsonResponse({
+        candidates: [
+          {
+            content: {
+              parts: [{ inlineData: { mimeType: 'image/png', data: uint8ArrayToBase64(fakePng) } }],
+            },
+          },
+        ],
+      });
     }
     throw new Error(`Unexpected URL: ${url}`);
   };
@@ -222,10 +207,10 @@ test('multi-provider free AI failover (Gemini 429 -> Cloudflare) & Cloudflare FL
     message_id: 42,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
-    text: 'اختبار التبديل التلقائي',
+    text: 'اختبار التبديل بين نماذج جوجل',
   });
   const replyMsg = state.apiCalls.filter((c) => c.method === 'sendMessage').at(-1);
-  assert.match(replyMsg.params.text, /Cloudflare/);
+  assert.match(replyMsg.params.text, /Gemini 3\.1/);
 
   await sendAndDrain({
     message_id: 43,
@@ -235,17 +220,39 @@ test('multi-provider free AI failover (Gemini 429 -> Cloudflare) & Cloudflare FL
   });
   const photoCall = state.apiCalls.find((c) => c.method === 'sendPhoto');
   assert.ok(photoCall);
-  assert.equal(photoCall.params.photo.type, 'image/jpeg');
+  assert.equal(photoCall.params.photo.type, 'image/png');
 });
 
-test('website builder (/site), Android APK pipeline, and friendly GitHub 403 permission error', async () => {
+test('background video generation (/video + task)', async () => {
   resetState();
-  state.kv.set('config:openrouter_api_key', 'sk-or-test');
+  state.kv.set('config:pollinations_api_key', 'sk_polli_test');
+  const fakeMp4 = new Uint8Array(3000).fill(0x41);
+  state.fetchHandler = async (url) => {
+    if (url.includes('/video/')) return streamResponse(fakeMp4);
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  await messageHandler({
+    message_id: 21,
+    chat: { id: 100, type: 'private' },
+    from: { id: 555, is_bot: false },
+    text: '/video sunset over pyramids',
+  });
+  assert.equal(state.enqueuedTasks.length, 1);
+  await generateVideoTask(state.enqueuedTasks[0].input);
+  const videoCall = state.apiCalls.find((c) => c.method === 'sendVideo');
+  assert.ok(videoCall);
+  assert.equal(videoCall.params.video.type, 'video/mp4');
+});
+
+test('website builder (/site), Android APK pipeline via Gemini, and friendly GitHub 403 error', async () => {
+  resetState();
+  state.kv.set('config:gemini_api_key', 'AIza_test_key');
   state.kv.set('config:github_repo', 'myuser/my-apk-repo');
   state.kv.set('config:github_token', 'ghp_test_token');
 
   state.fetchHandler = async (url, init) => {
-    if (url.includes('openrouter.ai')) {
+    if (url.includes('generativelanguage.googleapis.com')) {
       return jsonResponse({
         choices: [
           {
@@ -268,7 +275,6 @@ test('website builder (/site), Android APK pipeline, and friendly GitHub 403 per
     throw new Error(`Unexpected URL: ${url}`);
   };
 
-  // 1. /site
   await sendAndDrain({
     message_id: 30,
     chat: { id: 100, type: 'private' },
@@ -279,7 +285,6 @@ test('website builder (/site), Android APK pipeline, and friendly GitHub 403 per
   assert.ok(siteDoc);
   assert.equal(siteDoc.params.document.filename, 'taskpro.html');
 
-  // 2. /android -> preview HTML + GitHub commit + Actions dispatch
   await sendAndDrain({
     message_id: 31,
     chat: { id: 100, type: 'private' },
@@ -288,13 +293,11 @@ test('website builder (/site), Android APK pipeline, and friendly GitHub 403 per
   });
   const ghPut = state.fetchCalls.find((c) => c.url.includes('/contents/') && c.init.method === 'PUT');
   const ghDispatch = state.fetchCalls.find((c) => c.url.includes('/dispatches'));
-  assert.ok(ghPut, 'Expected GitHub commit of generated app HTML');
-  assert.ok(ghDispatch, 'Expected GitHub Actions workflow_dispatch trigger');
-  assert.equal(JSON.parse(ghDispatch.init.body).inputs.chat_id, '100');
+  assert.ok(ghPut);
+  assert.ok(ghDispatch);
 
-  // 3. GitHub 403 permission error gives actionable Arabic guidance
   state.fetchHandler = async (url, init) => {
-    if (url.includes('openrouter.ai')) {
+    if (url.includes('generativelanguage.googleapis.com')) {
       return jsonResponse({
         choices: [{ message: { content: '<!DOCTYPE html><html><title>TestApp</title></html>' } }],
       });

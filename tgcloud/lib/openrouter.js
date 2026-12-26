@@ -1,26 +1,15 @@
 import { fetch } from 'sdk';
-import {
-  DEFAULT_SYSTEM_PROMPT,
-  GEMINI_OPENAI_URL,
-  NVIDIA_API_URL,
-  OPENROUTER_API_URL,
-  OPENROUTER_APP_NAME,
-  OPENROUTER_SITE_URL,
-} from './config.js';
+import { DEFAULT_MODEL_ID, DEFAULT_SYSTEM_PROMPT, GEMINI_OPENAI_URL } from './config.js';
 import { getKey, getKeysList, setKeyForOwner } from './keys.js';
 
-const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
-
-const GEMINI_FREE_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
-const GROQ_FREE_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
-const NVIDIA_FREE_MODELS = [
-  'nvidia/nemotron-3.5-lightning-30b-a3b',
-  'meta/llama-3.3-70b-instruct',
-  'qwen/qwen2.5-72b-instruct',
-];
-const CF_FREE_MODELS = [
-  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-  '@cf/meta/llama-3.1-8b-instruct-fast',
+// Verified live Dec 2026 Google Gemini free-tier model cascade (auto-rotates on 429/404/5xx).
+const GEMINI_FREE_CASCADE = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-3.8-flash',
+  'gemma-4-31b-it',
+  'gemma-4-26b-a4b-it',
 ];
 
 const BASE64_CHARS =
@@ -145,8 +134,8 @@ export function detectImageMime(bytes, fallback = 'image/jpeg') {
   return fallback;
 }
 
-export const getApiKey = () => getKey('openrouter');
-export const saveApiKeyForOwner = (userId, key) => setKeyForOwner(userId, 'openrouter', key);
+export const getApiKey = () => getKey('gemini');
+export const saveApiKeyForOwner = (userId, key) => setKeyForOwner(userId, 'gemini', key);
 
 function extractReplyText(content) {
   if (typeof content === 'string') return content.trim();
@@ -159,16 +148,22 @@ function extractReplyText(content) {
   return '';
 }
 
-function isRetryable(err) {
-  const s = err?.status;
-  return !s || s === 402 || s === 404 || s === 429 || s >= 500;
+function isGoogleModel(name) {
+  return typeof name === 'string' && /^(gemini-|gemma-)/i.test(name.trim());
 }
 
-async function callChatEndpoint(url, headers, body) {
-  const res = await fetch(url, {
+async function callGeminiChat(apiKey, model, messages, maxTokens) {
+  const res = await fetch(GEMINI_OPENAI_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(body),
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      max_tokens: maxTokens,
+    }),
   });
 
   const rawBody = await res.text();
@@ -188,12 +183,11 @@ async function callChatEndpoint(url, headers, body) {
     extractReplyText(msg?.content) ||
     extractReplyText(msg?.reasoning_content) ||
     extractReplyText(msg?.reasoning);
-  if (!reply) throw new Error('لم يُرجِع النموذج أي رد نصي.');
-  return { reply, usedModel: data?.model || body.model, usage: data?.usage || null };
+  if (!reply) throw new Error('لم يُرجِع Gemini أي رد نصي.');
+  return { reply, usedModel: data?.model || model, usage: data?.usage || null };
 }
 
-// Smart multi-provider free AI pool with automatic failover across all configured keys.
-// Priority: Gemini Free -> Cloudflare (10K Neurons/day) -> Groq Free -> NVIDIA NIM -> OpenRouter -> Pollinations.
+// Google Gemini-ONLY chat & vision engine with automatic model & multi-key rotation.
 export async function askOpenRouter({
   apiKey,
   model,
@@ -204,18 +198,32 @@ export async function askOpenRouter({
   imageMime = null,
   maxTokens = 2048,
 }) {
-  const baseMessages = [{ role: 'system', content: systemPrompt || DEFAULT_SYSTEM_PROMPT }];
+  const kvKeys = await getKeysList('gemini');
+  const keys =
+    apiKey && apiKey.trim() && !apiKey.trim().startsWith('sk-or-')
+      ? apiKey
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean)
+      : kvKeys;
+
+  if (keys.length === 0) {
+    const err = new Error('NEEDS_GEMINI_KEY');
+    err.code = 'NEEDS_GEMINI_KEY';
+    throw err;
+  }
+
+  const messages = [{ role: 'system', content: systemPrompt || DEFAULT_SYSTEM_PROMPT }];
   for (const item of history) {
     if (item?.role && item?.content) {
-      baseMessages.push({ role: item.role, content: item.content });
+      messages.push({ role: item.role, content: item.content });
     }
   }
 
-  const chatMessages = [...baseMessages];
   if (imageBytes) {
     const mime = imageMime || detectImageMime(imageBytes);
     const dataUrl = `data:${mime};base64,${uint8ArrayToBase64(imageBytes)}`;
-    chatMessages.push({
+    messages.push({
       role: 'user',
       content: [
         { type: 'text', text: userText || 'حلّل هذه الصورة بالتفصيل واشرح محتواها.' },
@@ -223,166 +231,30 @@ export async function askOpenRouter({
       ],
     });
   } else {
-    chatMessages.push({ role: 'user', content: userText });
+    messages.push({ role: 'user', content: userText });
   }
 
-  const [geminiKeys, cfKeys, groqKeys, nvidiaKeys, orKeysFromKv, polliKeys] = await Promise.all([
-    getKeysList('gemini'),
-    getKeysList('cloudflare'),
-    getKeysList('groq'),
-    getKeysList('nvidia'),
-    getKeysList('openrouter'),
-    getKeysList('pollinations'),
-  ]);
+  // Build ordered Google Gemini model list: user's chosen Google model first, then automatic cascade.
+  const preferred = isGoogleModel(model) ? model.trim() : DEFAULT_MODEL_ID;
+  const modelsToTry = [preferred, ...GEMINI_FREE_CASCADE.filter((m) => m !== preferred)];
 
-  const orKeys =
-    apiKey && apiKey.trim()
-      ? apiKey
-          .split(',')
-          .map((k) => k.trim())
-          .filter(Boolean)
-      : orKeysFromKv;
-
-  const attempts = [];
-
-  // 1. Google Gemini API Free Tier (supports text + photos/vision natively).
-  for (const key of geminiKeys) {
-    for (const gm of GEMINI_FREE_MODELS) {
-      attempts.push({
-        name: `gemini/${gm}`,
-        run: () =>
-          callChatEndpoint(
-            GEMINI_OPENAI_URL,
-            { Authorization: `Bearer ${key}` },
-            { model: gm, messages: chatMessages, max_tokens: maxTokens }
-          ),
-      });
-    }
-  }
-
-  // 2. Cloudflare Workers AI Free Tier (10,000 Neurons/day — text).
-  if (!imageBytes) {
-    for (const pair of cfKeys) {
-      const idx = pair.indexOf(':');
-      if (idx <= 0) continue;
-      const accountId = pair.slice(0, idx).trim();
-      const cfToken = pair.slice(idx + 1).trim();
-      if (!accountId || !cfToken) continue;
-      const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
-      for (const cm of CF_FREE_MODELS) {
-        attempts.push({
-          name: `cloudflare/${cm}`,
-          run: () =>
-            callChatEndpoint(
-              cfUrl,
-              { Authorization: `Bearer ${cfToken}` },
-              { model: cm, messages: chatMessages, max_tokens: maxTokens }
-            ),
-        });
-      }
-    }
-  }
-
-  // 3. Groq Free Tier (300 req/day across 3 fast text models).
-  if (!imageBytes) {
-    for (const key of groqKeys) {
-      for (const gm of GROQ_FREE_MODELS) {
-        attempts.push({
-          name: `groq/${gm}`,
-          run: () =>
-            callChatEndpoint(
-              GROQ_CHAT_URL,
-              { Authorization: `Bearer ${key}` },
-              { model: gm, messages: chatMessages, max_tokens: maxTokens }
-            ),
-        });
-      }
-    }
-  }
-
-  // 4. NVIDIA NIM Free Tier (DGX Cloud).
-  if (!imageBytes) {
-    for (const key of nvidiaKeys) {
-      for (const nm of NVIDIA_FREE_MODELS) {
-        attempts.push({
-          name: `nvidia/${nm}`,
-          run: () =>
-            callChatEndpoint(
-              NVIDIA_API_URL,
-              { Authorization: `Bearer ${key}` },
-              { model: nm, messages: chatMessages, max_tokens: maxTokens }
-            ),
-        });
-      }
-    }
-  }
-
-  // 5. OpenRouter (selected model -> auto-fallback to openrouter/free).
-  for (const key of orKeys) {
-    const headers = {
-      Authorization: `Bearer ${key}`,
-      'HTTP-Referer': OPENROUTER_SITE_URL,
-      'X-Title': OPENROUTER_APP_NAME,
-    };
-    const modelsToTry = model && model !== 'openrouter/free' ? [model, 'openrouter/free'] : ['openrouter/free'];
-    for (const om of modelsToTry) {
-      attempts.push({
-        name: `openrouter/${om}`,
-        run: () =>
-          callChatEndpoint(OPENROUTER_API_URL, headers, {
-            model: om,
-            messages: chatMessages,
-            max_tokens: maxTokens,
-          }),
-      });
-    }
-  }
-
-  // 6. Pollinations keyed endpoint.
-  for (const key of polliKeys) {
-    attempts.push({
-      name: 'pollinations/openai',
-      run: () =>
-        callChatEndpoint(
-          'https://gen.pollinations.ai/v1/chat/completions',
-          { Authorization: `Bearer ${key}` },
-          { model: 'openai', messages: chatMessages, max_tokens: maxTokens }
-        ),
-    });
-  }
-
-  // Run configured free providers with automatic failover on 429/402/5xx.
   let lastErr = null;
-  for (const attempt of attempts) {
-    try {
-      return await attempt.run();
-    } catch (err) {
-      console.warn(`Provider ${attempt.name} failed (${err?.status ?? 'net'}): ${err?.message}`);
-      lastErr = err;
-      if (!isRetryable(err)) {
-        // Still try next provider if user configured others, e.g. one invalid key shouldn't block another valid key.
-        continue;
+  for (const key of keys) {
+    for (const gm of modelsToTry) {
+      // Gemma text-only models are skipped when an image is attached.
+      if (imageBytes && /^gemma-/i.test(gm)) continue;
+      try {
+        return await callGeminiChat(key, gm, messages, maxTokens);
+      } catch (err) {
+        console.warn(`Gemini ${gm} failed (${err?.status ?? 'net'}): ${err?.message}`);
+        lastErr = err;
+        // Stop trying other models with this same key if key itself is invalid (401/403 API key error).
+        if (err?.status === 401 || (err?.status === 400 && /API key not valid/i.test(err.message))) {
+          break;
+        }
       }
     }
   }
 
-  if (attempts.length > 0 && lastErr) {
-    throw lastErr;
-  }
-
-  // 7. Last-resort zero-key Pollinations Classic endpoint (subject to Telegram shared IP limit).
-  try {
-    return await callChatEndpoint(
-      'https://text.pollinations.ai/openai',
-      {},
-      { model: 'openai', messages: chatMessages, max_tokens: maxTokens }
-    );
-  } catch (err) {
-    if (err?.status === 402 || err?.status === 429 || err?.status === 503) {
-      const limitErr = new Error('SHARED_FREE_LIMIT');
-      limitErr.code = 'SHARED_FREE_LIMIT';
-      throw limitErr;
-    }
-    throw err;
-  }
+  throw lastErr || new Error('تعذّر الاتصال بـ Google Gemini.');
 }

@@ -1,15 +1,25 @@
-import { fetch, FormData, InputFile } from 'sdk';
+import { fetch } from 'sdk';
 import {
-  GROQ_STT_MODEL,
-  GROQ_STT_URL,
-  GROQ_TTS_ARABIC_MODEL,
-  GROQ_TTS_ENGLISH_MODEL,
-  GROQ_TTS_URL,
+  GEMINI_NATIVE_BASE,
   POLLINATIONS_FREE_IMAGE_BASE,
   POLLINATIONS_GEN_BASE,
 } from './config.js';
 import { getKey, getKeysList } from './keys.js';
-import { base64ToUint8Array, detectImageMime, readResponseBytes } from './openrouter.js';
+import {
+  base64ToUint8Array,
+  detectImageMime,
+  readResponseBytes,
+  uint8ArrayToBase64,
+} from './openrouter.js';
+
+const GEMINI_STT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
+const GEMINI_TTS_MODELS = [
+  'gemini-2.5-flash-preview-tts',
+  'gemini-3.1-flash-tts-preview',
+  'gemini-3.8-flash-lite-tts',
+];
+const GEMINI_IMAGE_MODELS = ['gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image'];
+const VALID_GEMINI_VOICES = new Set(['Puck', 'Charon', 'Kore', 'Aoede', 'Zephyr', 'Fenrir']);
 
 function randomSeed() {
   return Math.floor(Math.random() * 1_000_000_000);
@@ -27,57 +37,81 @@ export function cleanTextForSpeech(text, maxChars = 600) {
     .slice(0, maxChars);
 }
 
-// 1. Free Image Generation: Cloudflare Workers AI FLUX (free 10K Neurons/day) -> Pollinations (keyed or classic).
+// Wrap raw 16-bit mono PCM (from Gemini TTS audio/L16) in a standard 44-byte WAV header.
+export function pcmToWav(pcmBytes, sampleRate = 24000, channels = 1, bitsPerSample = 16) {
+  const byteRate = (sampleRate * channels * bitsPerSample) >> 3;
+  const blockAlign = (channels * bitsPerSample) >> 3;
+  const dataSize = pcmBytes.length;
+  const wav = new Uint8Array(44 + dataSize);
+  const view = new DataView(wav.buffer);
+
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i += 1) wav[offset + i] = str.charCodeAt(i);
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+  wav.set(pcmBytes, 44);
+  return wav;
+}
+
+// 1. Image Generation: tries Google Gemini Image first, falls back to free Pollinations if Gemini free tier has 0 image quota.
 export async function generateImage(prompt) {
   const cleanPrompt = (prompt ?? '').trim();
   if (!cleanPrompt) throw new Error('اكتب وصفاً للصورة المطلوبة.');
 
-  const cfKeys = await getKeysList('cloudflare');
-  for (const pair of cfKeys) {
-    const idx = pair.indexOf(':');
-    if (idx <= 0) continue;
-    const accountId = pair.slice(0, idx).trim();
-    const cfToken = pair.slice(idx + 1).trim();
-    if (!accountId || !cfToken) continue;
-    try {
-      const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
-      const cfRes = await fetch(cfUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${cfToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ prompt: cleanPrompt, num_steps: 4 }),
-      });
-      if (cfRes.ok) {
-        const data = await cfRes.json().catch(() => null);
-        const b64 = data?.result?.image;
-        if (b64) {
-          const bytes = base64ToUint8Array(b64);
+  const geminiKeys = await getKeysList('gemini');
+  for (const key of geminiKeys) {
+    for (const model of GEMINI_IMAGE_MODELS) {
+      try {
+        const res = await fetch(`${GEMINI_NATIVE_BASE}/${model}:generateContent`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': key,
+          },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: cleanPrompt }] }],
+            generationConfig: { responseModalities: ['IMAGE'] },
+          }),
+        });
+        if (!res.ok) continue;
+        const data = await res.json().catch(() => null);
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const imgPart = parts.find((p) => p?.inlineData?.data);
+        if (imgPart) {
+          const bytes = base64ToUint8Array(imgPart.inlineData.data);
           if (bytes.length >= 500) {
-            const mime = detectImageMime(bytes, 'image/jpeg');
+            const mime = imgPart.inlineData.mimeType || detectImageMime(bytes, 'image/png');
             const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
             return { bytes, mime, ext };
           }
         }
+      } catch (e) {
+        console.warn(`Gemini image ${model} skipped:`, e?.message);
       }
-    } catch (cfErr) {
-      console.warn('Cloudflare FLUX fallback:', cfErr?.message);
     }
   }
 
+  // Fallback to free Pollinations when Gemini free tier doesn't include image generation.
   const polliKey = await getKey('pollinations');
   const encoded = encodeURIComponent(cleanPrompt);
   const seed = randomSeed();
-
-  let url;
-  const headers = {};
-  if (polliKey) {
-    url = `${POLLINATIONS_GEN_BASE}/image/${encoded}?model=flux&width=1024&height=1024&seed=${seed}`;
-    headers.Authorization = `Bearer ${polliKey}`;
-  } else {
-    url = `${POLLINATIONS_FREE_IMAGE_BASE}${encoded}?width=768&height=768&nologo=true&seed=${seed}`;
-  }
+  const url = polliKey
+    ? `${POLLINATIONS_GEN_BASE}/image/${encoded}?model=flux&width=1024&height=1024&seed=${seed}`
+    : `${POLLINATIONS_FREE_IMAGE_BASE}${encoded}?width=768&height=768&nologo=true&seed=${seed}`;
+  const headers = polliKey ? { Authorization: `Bearer ${polliKey}` } : {};
 
   const res = await fetch(url, { method: 'GET', headers });
   if (!res.ok) {
@@ -97,7 +131,7 @@ export async function generateImage(prompt) {
   return { bytes, mime, ext };
 }
 
-// 2. Free Video Generation (Pollinations Video API — runs inside background task tasks/generateVideo.js).
+// 2. Video Generation (Pollinations Video API — runs inside background task tasks/generateVideo.js).
 export async function generateVideo(prompt, duration = 4) {
   const cleanPrompt = (prompt ?? '').trim();
   if (!cleanPrompt) throw new Error('اكتب وصفاً للفيديو المطلوب.');
@@ -131,95 +165,150 @@ export async function generateVideo(prompt, duration = 4) {
   return { bytes, mime: 'video/mp4', ext: 'mp4' };
 }
 
-// 3. Free Speech-to-Text via Groq Whisper Large V3 Turbo (no credit card required).
+// 3. Speech-to-Text via Google Gemini Native Audio Understanding (supports Telegram OGG directly!).
 export async function transcribeVoice(voiceBytes, mime = 'audio/ogg') {
-  const groqKey = await getKey('groq');
-  if (!groqKey) {
-    const err = new Error('NEEDS_GROQ_KEY');
-    err.code = 'NEEDS_GROQ_KEY';
+  const keys = await getKeysList('gemini');
+  if (keys.length === 0) {
+    const err = new Error('NEEDS_GEMINI_KEY');
+    err.code = 'NEEDS_GEMINI_KEY';
     throw err;
   }
 
-  const form = new FormData();
-  form.append('file', new InputFile(voiceBytes, 'voice.ogg', { type: mime }));
-  form.append('model', GROQ_STT_MODEL);
-  form.append('response_format', 'json');
+  const audioB64 = uint8ArrayToBase64(voiceBytes);
+  let lastErr = null;
 
-  const res = await fetch(GROQ_STT_URL, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${groqKey}` },
-    body: form,
-  });
+  for (const key of keys) {
+    for (const model of GEMINI_STT_MODELS) {
+      try {
+        const res = await fetch(`${GEMINI_NATIVE_BASE}/${model}:generateContent`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': key,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: 'استمع للتسجيل الصوتي واكتب النص المنطوق فقط بدقة وبنفس اللغة بدون أي تعليق أو شرح إضافي.',
+                  },
+                  {
+                    inlineData: {
+                      mimeType: mime || 'audio/ogg',
+                      data: audioB64,
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: { maxOutputTokens: 1024 },
+          }),
+        });
 
-  const raw = await res.text();
-  let data = null;
-  try {
-    data = JSON.parse(raw);
-  } catch {}
+        const raw = await res.text();
+        let data = null;
+        try {
+          data = JSON.parse(raw);
+        } catch {}
 
-  if (!res.ok) {
-    const err = new Error(data?.error?.message || `Groq STT HTTP ${res.status}`);
-    err.status = res.status;
-    throw err;
+        if (!res.ok) {
+          const err = new Error(data?.error?.message || `Gemini STT HTTP ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const text = parts
+          .map((p) => p?.text ?? '')
+          .join('')
+          .trim();
+        if (text) return { text };
+      } catch (err) {
+        console.warn(`Gemini STT ${model} failed:`, err?.message);
+        lastErr = err;
+      }
+    }
   }
 
-  const text = (data?.text ?? '').trim();
-  if (!text) throw new Error('لم أتمكن من تمييز الكلام في الرسالة الصوتية.');
-  return { text };
+  throw lastErr || new Error('لم أتمكن من تمييز الكلام في الرسالة الصوتية.');
 }
 
-// 4. Free Text-to-Speech via Groq Orpheus (Arabic Saudi + English) or Pollinations fallback.
-export async function synthesizeSpeech(rawText, voiceId = 'fahad') {
+// 4. Text-to-Speech via Google Gemini Native TTS (free tier, Arabic & English, WAV output).
+export async function synthesizeSpeech(rawText, voiceId = 'Puck') {
   const spoken = cleanTextForSpeech(rawText);
   if (!spoken) throw new Error('لا يوجد نص لتحويله لصوت.');
 
-  const isArabic = /[\u0600-\u06FF]/.test(spoken);
-  const groqKey = await getKey('groq');
-
-  if (groqKey) {
-    const model = isArabic ? GROQ_TTS_ARABIC_MODEL : GROQ_TTS_ENGLISH_MODEL;
-    const voice = isArabic ? voiceId || 'fahad' : 'troy';
-
-    const res = await fetch(GROQ_TTS_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        input: spoken,
-        voice,
-        response_format: 'wav',
-      }),
-    });
-
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      const err = new Error(body.slice(0, 200) || `Groq TTS HTTP ${res.status}`);
-      err.status = res.status;
-      throw err;
-    }
-
-    const bytes = await readResponseBytes(res);
-    return { bytes, mime: 'audio/wav', ext: 'wav' };
+  const keys = await getKeysList('gemini');
+  if (keys.length === 0) {
+    const err = new Error('NEEDS_GEMINI_KEY');
+    err.code = 'NEEDS_GEMINI_KEY';
+    throw err;
   }
 
-  const polliKey = await getKey('pollinations');
-  if (polliKey) {
-    const encoded = encodeURIComponent(spoken);
-    const res = await fetch(`${POLLINATIONS_GEN_BASE}/audio/${encoded}?voice=nova`, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${polliKey}` },
-    });
-    if (!res.ok) {
-      throw new Error(`Pollinations TTS HTTP ${res.status}`);
+  const voiceName = VALID_GEMINI_VOICES.has(voiceId) ? voiceId : 'Puck';
+  let lastErr = null;
+
+  for (const key of keys) {
+    for (const model of GEMINI_TTS_MODELS) {
+      try {
+        const res = await fetch(`${GEMINI_NATIVE_BASE}/${model}:generateContent`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': key,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [{ text: `Read aloud clearly and naturally:\n${spoken}` }],
+              },
+            ],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+            },
+          }),
+        });
+
+        const raw = await res.text();
+        let data = null;
+        try {
+          data = JSON.parse(raw);
+        } catch {}
+
+        if (!res.ok) {
+          const err = new Error(data?.error?.message || `Gemini TTS HTTP ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const audioPart = parts.find((p) => p?.inlineData?.data);
+        if (!audioPart) continue;
+
+        const audioBytes = base64ToUint8Array(audioPart.inlineData.data);
+        const mimeType = String(audioPart.inlineData.mimeType || 'audio/L16;rate=24000');
+
+        if (/L16|pcm/i.test(mimeType)) {
+          const rateMatch = mimeType.match(/rate=(\d+)/i);
+          const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+          return { bytes: pcmToWav(audioBytes, sampleRate), mime: 'audio/wav', ext: 'wav' };
+        }
+        if (/mpeg|mp3/i.test(mimeType)) {
+          return { bytes: audioBytes, mime: 'audio/mpeg', ext: 'mp3' };
+        }
+        return { bytes: audioBytes, mime: 'audio/wav', ext: 'wav' };
+      } catch (err) {
+        console.warn(`Gemini TTS ${model} failed:`, err?.message);
+        lastErr = err;
+      }
     }
-    const bytes = await readResponseBytes(res);
-    return { bytes, mime: 'audio/mpeg', ext: 'mp3' };
   }
 
-  const err = new Error('NEEDS_TTS_KEY');
-  err.code = 'NEEDS_TTS_KEY';
-  throw err;
+  throw lastErr || new Error('تعذّر تحويل الرد إلى صوت عبر Google Gemini.');
 }

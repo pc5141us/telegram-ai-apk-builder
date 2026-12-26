@@ -88,7 +88,7 @@ export default async function (query) {
   if (data === 'ui:voices') {
     await api.answerCallbackQuery({ callback_query_id: callbackId });
     const { settings } = await ensureActiveSession(chatId);
-    return safeEdit(chatId, messageId, buildVoicesView(settings.voiceId || 'fahad'));
+    return safeEdit(chatId, messageId, buildVoicesView(settings.voiceId || 'Puck'));
   }
 
   if (data === 'ui:tools') {

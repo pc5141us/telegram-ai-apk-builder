@@ -43,7 +43,7 @@ async function handleSetKey(message, args) {
   }
 
   const parts = args.split(/\s+/).filter(Boolean);
-  let service = 'openrouter';
+  let service = 'gemini';
   let value = '';
 
   if (parts.length === 1) {
@@ -56,13 +56,6 @@ async function handleSetKey(message, args) {
   const aliases = {
     gemini: 'gemini',
     google: 'gemini',
-    cloudflare: 'cloudflare',
-    cf: 'cloudflare',
-    nvidia: 'nvidia',
-    nim: 'nvidia',
-    openrouter: 'openrouter',
-    or: 'openrouter',
-    groq: 'groq',
     pollinations: 'pollinations',
     polli: 'pollinations',
   };
@@ -71,14 +64,10 @@ async function handleSetKey(message, args) {
   if (!target || !value) {
     return send(
       chatId,
-      '🔑 <b>إضافة المفاتيح المجانية (تقدر تضيف أكثر من مزوّد للتبديل التلقائي!):</b>\n' +
-        '• <code>/setkey gemini AIza...</code> (الأعلى مجاناً + صور)\n' +
-        '• <code>/setkey cf ACCOUNT_ID:TOKEN</code> (10,000 نيورون يومياً)\n' +
-        '• <code>/setkey groq gsk_...</code> (دردشة سريعة + صوت عربي)\n' +
-        '• <code>/setkey nvidia nvapi-...</code> (نماذج NVIDIA المجانية)\n' +
-        '• <code>/setkey openrouter sk-or-...</code> (openrouter/free)\n' +
-        '• <code>/setkey pollinations sk_...</code> (فيديو + صور HD)\n\n' +
-        '💡 يمكنك أيضاً وضع أكثر من مفتاح لنفس المزوّد مفصولة بفاصلة <code>key1,key2</code> لمضاعفة الحد!',
+      '🔑 <b>إعداد مفتاح Google Gemini (يعمل عليه البوت بالكامل):</b>\n' +
+        '• <code>/setkey AIza...</code> أو <code>/setkey gemini AIza...</code>\n' +
+        '• لمضاعفة الحد المجاني، ضع أكثر من مفتاح بفاصلة: <code>/setkey key1,key2</code>\n' +
+        '• اختياري للفيديو (<code>/video</code>): <code>/setkey pollinations sk_...</code>',
       { parse_mode: 'HTML' }
     );
   }
@@ -143,7 +132,7 @@ export async function processImgJob({ chatId, prompt }) {
 }
 
 export async function processSiteJob({ chatId, prompt }) {
-  const apiKey = await getKey('openrouter');
+  const apiKey = await getKey('gemini');
   await api.sendChatAction({ chat_id: chatId, action: 'upload_document' }).catch(() => {});
   try {
     const { settings } = await ensureActiveSession(chatId);
@@ -157,15 +146,15 @@ export async function processSiteJob({ chatId, prompt }) {
   } catch (err) {
     console.error('buildWebsite error:', err);
     const msg =
-      err?.code === 'SHARED_FREE_LIMIT'
-        ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً عبر /setkey gemini AIza... أو /setkey cf ACCOUNT_ID:TOKEN أو /setkey groq gsk_...'
+      err?.code === 'NEEDS_GEMINI_KEY'
+        ? '🔑 أضف مفتاح Google Gemini أولاً عبر: /setkey AIza...'
         : `⚠️ تعذّر بناء الموقع: ${err?.message || 'خطأ غير متوقع'}`;
     await send(chatId, msg).catch(() => {});
   }
 }
 
 export async function processAndroidJob({ chatId, prompt }) {
-  const apiKey = await getKey('openrouter');
+  const apiKey = await getKey('gemini');
   await api.sendChatAction({ chat_id: chatId, action: 'upload_document' }).catch(() => {});
   try {
     const { settings } = await ensureActiveSession(chatId);
@@ -205,8 +194,8 @@ export async function processAndroidJob({ chatId, prompt }) {
   } catch (err) {
     console.error('buildAndroidApp error:', err);
     const msg =
-      err?.code === 'SHARED_FREE_LIMIT'
-        ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً عبر /setkey gemini AIza... أو /setkey cf ACCOUNT_ID:TOKEN أو /setkey groq gsk_...'
+      err?.code === 'NEEDS_GEMINI_KEY'
+        ? '🔑 أضف مفتاح Google Gemini أولاً عبر: /setkey AIza...'
         : `⚠️ تعذّر بناء التطبيق: ${err?.message || 'خطأ غير متوقع'}`;
     await send(chatId, msg).catch(() => {});
   }
@@ -267,14 +256,14 @@ export async function handleCommand(message, command, args) {
 
   if (command === 'voice') {
     const { settings } = await ensureActiveSession(chatId);
-    const view = buildVoicesView(settings.voiceId || 'fahad');
+    const view = buildVoicesView(settings.voiceId || 'Puck');
     return send(chatId, view.text, { parse_mode: 'HTML', reply_markup: view.reply_markup });
   }
 
   if (command === 'model') {
     if (args) {
-      if (!args.includes('/') || /\s/.test(args)) {
-        return send(chatId, '❌ مثال: <code>/model openrouter/free</code>', { parse_mode: 'HTML' });
+      if (/\s/.test(args)) {
+        return send(chatId, '❌ مثال: <code>/model gemini-3.5-flash-lite</code>', { parse_mode: 'HTML' });
       }
       await setChatModel(chatId, args);
       return send(
