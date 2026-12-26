@@ -12,8 +12,9 @@ on:
         required: true
         default: 'ai-app'
       chat_id:
-        description: 'Telegram chat ID to receive the compiled APK'
-        required: true
+        description: 'Telegram chat ID to receive the compiled APK (optional for manual test runs)'
+        required: false
+        default: ''
 
 jobs:
   build-apk:
