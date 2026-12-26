@@ -183,7 +183,11 @@ async function callChatEndpoint(url, headers, body) {
     throw err;
   }
 
-  const reply = extractReplyText(data?.choices?.[0]?.message?.content);
+  const msg = data?.choices?.[0]?.message;
+  const reply =
+    extractReplyText(msg?.content) ||
+    extractReplyText(msg?.reasoning_content) ||
+    extractReplyText(msg?.reasoning);
   if (!reply) throw new Error('لم يُرجِع النموذج أي رد نصي.');
   return { reply, usedModel: data?.model || body.model, usage: data?.usage || null };
 }

@@ -127,6 +127,91 @@ async function handleSetGitHub(message, args) {
   );
 }
 
+export async function processImgJob({ chatId, prompt }) {
+  await api.sendChatAction({ chat_id: chatId, action: 'upload_photo' }).catch(() => {});
+  try {
+    const { bytes, mime, ext } = await generateImage(prompt);
+    await api.sendPhoto({
+      chat_id: chatId,
+      photo: new InputFile(bytes, `image.${ext}`, { type: mime }),
+      caption: `🎨 ${prompt.slice(0, 950)}`,
+    });
+  } catch (err) {
+    console.error('generateImage error:', err);
+    await send(chatId, `⚠️ تعذّر توليد الصورة (${err?.message || 'حاول بعد لحظات'}).`).catch(() => {});
+  }
+}
+
+export async function processSiteJob({ chatId, prompt }) {
+  const apiKey = await getKey('openrouter');
+  await api.sendChatAction({ chat_id: chatId, action: 'upload_document' }).catch(() => {});
+  try {
+    const { settings } = await ensureActiveSession(chatId);
+    const site = await buildWebsite({ apiKey, model: settings.model, prompt });
+    await api.sendDocument({
+      chat_id: chatId,
+      document: new InputFile(site.bytes, site.filename, { type: 'text/html' }),
+      caption: `🌐 <b>${escapeHtml(site.title)}</b>\nافتح الملف مباشرة في المتصفح لمعاينة الموقع!`,
+      parse_mode: 'HTML',
+    });
+  } catch (err) {
+    console.error('buildWebsite error:', err);
+    const msg =
+      err?.code === 'SHARED_FREE_LIMIT'
+        ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً عبر /setkey gemini AIza... أو /setkey cf ACCOUNT_ID:TOKEN أو /setkey groq gsk_...'
+        : `⚠️ تعذّر بناء الموقع: ${err?.message || 'خطأ غير متوقع'}`;
+    await send(chatId, msg).catch(() => {});
+  }
+}
+
+export async function processAndroidJob({ chatId, prompt }) {
+  const apiKey = await getKey('openrouter');
+  await api.sendChatAction({ chat_id: chatId, action: 'upload_document' }).catch(() => {});
+  try {
+    const { settings } = await ensureActiveSession(chatId);
+    const app = await buildAndroidApp({ apiKey, model: settings.model, prompt });
+
+    await api.sendDocument({
+      chat_id: chatId,
+      document: new InputFile(app.bytes, app.filename, { type: 'text/html' }),
+      caption: `📱 <b>${escapeHtml(app.appName)}</b> — معاينة فورية للتطبيق`,
+      parse_mode: 'HTML',
+    });
+
+    const gh = await triggerGitHubApkBuild({
+      chatId,
+      appName: app.appName,
+      slug: app.slug,
+      html: app.html,
+    });
+
+    if (gh.dispatched) {
+      await send(
+        chatId,
+        `🚀 <b>بدأ تجميع ملف APK الحقيقي على GitHub Actions مجاناً!</b>\n` +
+          `سيصلك ملف <code>${escapeHtml(app.slug)}.apk</code> هنا في الشات خلال ~2-3 دقائق.\n` +
+          `متابعة البناء: ${gh.actionsUrl}`,
+        { parse_mode: 'HTML' }
+      );
+    } else {
+      await send(
+        chatId,
+        '💡 لتجميع ملف <b>APK حقيقي</b> وإرساله هنا تلقائياً مجاناً عبر GitHub Actions، اربط مستودعك بالأمر:\n' +
+          '<code>/setgithub username/repo ghp_token</code>\n' +
+          '(تأكد أن التوكن يملك صلاحيتي <b>repo + workflow</b> أو <b>Contents + Actions: Read &amp; write</b>).',
+        { parse_mode: 'HTML' }
+      );
+    }
+  } catch (err) {
+    console.error('buildAndroidApp error:', err);
+    const msg =
+      err?.code === 'SHARED_FREE_LIMIT'
+        ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً عبر /setkey gemini AIza... أو /setkey cf ACCOUNT_ID:TOKEN أو /setkey groq gsk_...'
+        : `⚠️ تعذّر بناء التطبيق: ${err?.message || 'خطأ غير متوقع'}`;
+    await send(chatId, msg).catch(() => {});
+  }
+}
+
 export async function handleCommand(message, command, args) {
   const chatId = message.chat.id;
 
@@ -225,16 +310,11 @@ export async function handleCommand(message, command, args) {
       });
     }
     await api.sendChatAction({ chat_id: chatId, action: 'upload_photo' }).catch(() => {});
+    const payload = { job: 'img', chatId, prompt: args };
     try {
-      const { bytes, mime, ext } = await generateImage(args);
-      await api.sendPhoto({
-        chat_id: chatId,
-        photo: new InputFile(bytes, `image.${ext}`, { type: mime }),
-        caption: `🎨 ${args.slice(0, 950)}`,
-      });
-    } catch (err) {
-      console.error('generateImage error:', err);
-      await send(chatId, `⚠️ تعذّر توليد الصورة (${err?.message || 'حاول بعد لحظات'}).`);
+      await tasks.enqueue('aiWorker', payload);
+    } catch {
+      await processImgJob(payload);
     }
     return;
   }
@@ -268,24 +348,13 @@ export async function handleCommand(message, command, args) {
         parse_mode: 'HTML',
       });
     }
-    const apiKey = await getKey('openrouter');
     await api.sendChatAction({ chat_id: chatId, action: 'upload_document' }).catch(() => {});
+    await send(chatId, '🌐 جارٍ تصميم وبناء الموقع… سيصلك الملف خلال ثوانٍ.');
+    const payload = { job: 'site', chatId, prompt: args };
     try {
-      const { settings } = await ensureActiveSession(chatId);
-      const site = await buildWebsite({ apiKey, model: settings.model, prompt: args });
-      await api.sendDocument({
-        chat_id: chatId,
-        document: new InputFile(site.bytes, site.filename, { type: 'text/html' }),
-        caption: `🌐 <b>${escapeHtml(site.title)}</b>\nافتح الملف مباشرة في المتصفح لمعاينة الموقع!`,
-        parse_mode: 'HTML',
-      });
-    } catch (err) {
-      console.error('buildWebsite error:', err);
-      const msg =
-        err?.code === 'SHARED_FREE_LIMIT'
-          ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً عبر /setkey gemini AIza... أو /setkey cf ACCOUNT_ID:TOKEN أو /setkey groq gsk_...'
-          : `⚠️ تعذّر بناء الموقع: ${err?.message || 'خطأ غير متوقع'}`;
-      await send(chatId, msg);
+      await tasks.enqueue('aiWorker', payload);
+    } catch {
+      await processSiteJob(payload);
     }
     return;
   }
@@ -296,50 +365,13 @@ export async function handleCommand(message, command, args) {
         parse_mode: 'HTML',
       });
     }
-    const apiKey = await getKey('openrouter');
     await api.sendChatAction({ chat_id: chatId, action: 'upload_document' }).catch(() => {});
+    await send(chatId, '📱 جارٍ برمجة تطبيق الأندرويد وتجهيزه… ستصلك المعاينة ورابط بناء APK خلال ثوانٍ.');
+    const payload = { job: 'android', chatId, prompt: args };
     try {
-      const { settings } = await ensureActiveSession(chatId);
-      const app = await buildAndroidApp({ apiKey, model: settings.model, prompt: args });
-
-      await api.sendDocument({
-        chat_id: chatId,
-        document: new InputFile(app.bytes, app.filename, { type: 'text/html' }),
-        caption: `📱 <b>${escapeHtml(app.appName)}</b> — معاينة فورية للتطبيق`,
-        parse_mode: 'HTML',
-      });
-
-      const gh = await triggerGitHubApkBuild({
-        chatId,
-        appName: app.appName,
-        slug: app.slug,
-        html: app.html,
-      });
-
-      if (gh.dispatched) {
-        await send(
-          chatId,
-          `🚀 <b>بدأ تجميع ملف APK الحقيقي على GitHub Actions مجاناً!</b>\n` +
-            `سيصلك ملف <code>${escapeHtml(app.slug)}.apk</code> هنا في الشات خلال ~2-3 دقائق.\n` +
-            `متابعة البناء: ${gh.actionsUrl}`,
-          { parse_mode: 'HTML' }
-        );
-      } else {
-        await send(
-          chatId,
-          '💡 لتجميع ملف <b>APK حقيقي</b> وإرساله هنا تلقائياً مجاناً عبر GitHub Actions، اربط مستودعك بالأمر:\n' +
-            '<code>/setgithub username/repo ghp_token</code>\n' +
-            '(تأكد أن التوكن يملك صلاحيتي <b>repo + workflow</b> أو <b>Contents + Actions: Read &amp; write</b>).',
-          { parse_mode: 'HTML' }
-        );
-      }
-    } catch (err) {
-      console.error('buildAndroidApp error:', err);
-      const msg =
-        err?.code === 'SHARED_FREE_LIMIT'
-          ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً عبر /setkey gemini AIza... أو /setkey cf ACCOUNT_ID:TOKEN أو /setkey groq gsk_...'
-          : `⚠️ تعذّر بناء التطبيق: ${err?.message || 'خطأ غير متوقع'}`;
-      await send(chatId, msg);
+      await tasks.enqueue('aiWorker', payload);
+    } catch {
+      await processAndroidJob(payload);
     }
     return;
   }

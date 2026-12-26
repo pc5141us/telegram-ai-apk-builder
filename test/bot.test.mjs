@@ -10,6 +10,16 @@ import { extractHtmlDocument } from '../tgcloud/lib/builders.js';
 import messageHandler from '../tgcloud/handlers/message.js';
 import callbackHandler from '../tgcloud/handlers/callback_query.js';
 import generateVideoTask from '../tgcloud/tasks/generateVideo.js';
+import aiWorkerTask from '../tgcloud/tasks/aiWorker.js';
+
+async function sendAndDrain(msg) {
+  await messageHandler(msg);
+  while (state.enqueuedTasks.some((t) => t.name === 'aiWorker')) {
+    const idx = state.enqueuedTasks.findIndex((t) => t.name === 'aiWorker');
+    const [task] = state.enqueuedTasks.splice(idx, 1);
+    await aiWorkerTask(task.input);
+  }
+}
 
 function streamResponse(bytes, status = 200) {
   return {
@@ -57,7 +67,7 @@ test('multi-session lifecycle: create, isolate history, switch via callback, del
   state.kv.set('config:openrouter_api_key', 'sk-or-test');
 
   // Chat in default session #1
-  await messageHandler({
+  await sendAndDrain({
     message_id: 1,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -67,7 +77,7 @@ test('multi-session lifecycle: create, isolate history, switch via callback, del
   assert.equal(state.tables.get('messages').rows.filter((r) => r.sessionId === s1Id).length, 2);
 
   // Open new session via /new
-  await messageHandler({
+  await sendAndDrain({
     message_id: 2,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -77,7 +87,7 @@ test('multi-session lifecycle: create, isolate history, switch via callback, del
   assert.notEqual(s1Id, s2Id);
 
   // Send message in session #2 -> history should NOT contain session #1 messages
-  await messageHandler({
+  await sendAndDrain({
     message_id: 3,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -122,7 +132,7 @@ test('voice-to-voice: transcribes voice with Groq Whisper, replies with Groq Orp
     throw new Error(`Unexpected URL: ${url}`);
   };
 
-  await messageHandler({
+  await sendAndDrain({
     message_id: 10,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -151,7 +161,7 @@ test('free image generation (/img) and background video generation (/video + tas
     throw new Error(`Unexpected URL: ${url}`);
   };
 
-  await messageHandler({
+  await sendAndDrain({
     message_id: 20,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -179,13 +189,13 @@ test('free image generation (/img) and background video generation (/video + tas
 
 test('multi-provider free AI failover (Gemini 429 -> Cloudflare) & Cloudflare FLUX image', async () => {
   resetState();
-  await messageHandler({
+  await sendAndDrain({
     message_id: 40,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
     text: '/setkey gemini AIza_k1,AIza_k2',
   });
-  await messageHandler({
+  await sendAndDrain({
     message_id: 41,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -208,7 +218,7 @@ test('multi-provider free AI failover (Gemini 429 -> Cloudflare) & Cloudflare FL
     throw new Error(`Unexpected URL: ${url}`);
   };
 
-  await messageHandler({
+  await sendAndDrain({
     message_id: 42,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -217,7 +227,7 @@ test('multi-provider free AI failover (Gemini 429 -> Cloudflare) & Cloudflare FL
   const replyMsg = state.apiCalls.filter((c) => c.method === 'sendMessage').at(-1);
   assert.match(replyMsg.params.text, /Cloudflare/);
 
-  await messageHandler({
+  await sendAndDrain({
     message_id: 43,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -259,7 +269,7 @@ test('website builder (/site), Android APK pipeline, and friendly GitHub 403 per
   };
 
   // 1. /site
-  await messageHandler({
+  await sendAndDrain({
     message_id: 30,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -270,7 +280,7 @@ test('website builder (/site), Android APK pipeline, and friendly GitHub 403 per
   assert.equal(siteDoc.params.document.filename, 'taskpro.html');
 
   // 2. /android -> preview HTML + GitHub commit + Actions dispatch
-  await messageHandler({
+  await sendAndDrain({
     message_id: 31,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
@@ -297,7 +307,7 @@ test('website builder (/site), Android APK pipeline, and friendly GitHub 403 per
     }
     throw new Error(`Unexpected URL: ${url}`);
   };
-  await messageHandler({
+  await sendAndDrain({
     message_id: 32,
     chat: { id: 100, type: 'private' },
     from: { id: 555, is_bot: false },
