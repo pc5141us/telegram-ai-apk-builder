@@ -109,6 +109,16 @@ export async function triggerGitHubApkBuild({ chatId, appName, slug, html }) {
   });
 
   if (!putRes.ok) {
+    if (putRes.status === 403) {
+      throw new Error(
+        'توكن GitHub ينقصه صلاحية الكتابة (403).\n' +
+          'أنشئ Classic Token بصلاحيتي repo + workflow (أو Fine-grained Token بصلاحيتي Contents: Read & write و Actions: Read & write على هذا المستودع)، ثم أعد ربطه عبر:\n' +
+          `/setgithub ${repo} ghp_...`
+      );
+    }
+    if (putRes.status === 401) {
+      throw new Error(`توكن GitHub غير صالح أو منتهي الصلاحية (401). أعد ربطه عبر:\n/setgithub ${repo} ghp_...`);
+    }
     const errText = await putRes.text().catch(() => '');
     throw new Error(`GitHub commit failed (${putRes.status}): ${errText.slice(0, 180)}`);
   }
@@ -129,6 +139,13 @@ export async function triggerGitHubApkBuild({ chatId, appName, slug, html }) {
   });
 
   if (!dispRes.ok) {
+    if (dispRes.status === 403) {
+      throw new Error(
+        'توكن GitHub ينقصه صلاحية تشغيل GitHub Actions (403).\n' +
+          'فعّل صلاحية workflow (في Classic Token) أو Actions: Read and write (في Fine-grained Token)، ثم أعد الربط عبر:\n' +
+          `/setgithub ${repo} ghp_...`
+      );
+    }
     const errText = await dispRes.text().catch(() => '');
     throw new Error(`GitHub Actions dispatch failed (${dispRes.status}): ${errText.slice(0, 180)}`);
   }

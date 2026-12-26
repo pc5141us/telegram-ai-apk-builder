@@ -3,8 +3,11 @@
 // (messages are deleted automatically), or optionally filled in as fallbacks below.
 
 export const FALLBACK_KEYS = {
-  openrouter: '',   // Free at openrouter.ai/keys (no credit card for :free / openrouter/free)
-  groq: '',         // Free at console.groq.com/keys (Whisper STT + Orpheus Arabic/EN TTS)
+  gemini: '',       // Free at aistudio.google.com/apikey (highest free text+vision tier, no card)
+  cloudflare: '',   // Free at dash.cloudflare.com ("ACCOUNT_ID:API_TOKEN" — 10,000 Neurons/day, no card)
+  groq: '',         // Free at console.groq.com/keys (300 chat/day + Whisper STT + Orpheus Arabic TTS)
+  nvidia: '',       // Free at build.nvidia.com (nvapi-... — DGX Cloud NIM models, no card)
+  openrouter: '',   // Free at openrouter.ai/keys (openrouter/free — 50/day, no card)
   pollinations: '', // Free at enter.pollinations.ai (HD images + video generation)
   githubRepo: '',   // Optional: "username/repo" for free GitHub Actions Android APK builds
   githubToken: '',  // Optional: GitHub Personal Access Token (contents + actions write)
@@ -14,6 +17,8 @@ export const FALLBACK_KEYS = {
 export const OWNER_USER_ID = null;
 
 export const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+export const GEMINI_OPENAI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+export const NVIDIA_API_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 export const OPENROUTER_SITE_URL = 'https://t.me';
 export const OPENROUTER_APP_NAME = 'Telegram Serverless Super Assistant';
 

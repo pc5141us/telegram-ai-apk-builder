@@ -54,6 +54,12 @@ async function handleSetKey(message, args) {
   }
 
   const aliases = {
+    gemini: 'gemini',
+    google: 'gemini',
+    cloudflare: 'cloudflare',
+    cf: 'cloudflare',
+    nvidia: 'nvidia',
+    nim: 'nvidia',
     openrouter: 'openrouter',
     or: 'openrouter',
     groq: 'groq',
@@ -65,10 +71,14 @@ async function handleSetKey(message, args) {
   if (!target || !value) {
     return send(
       chatId,
-      '🔑 <b>الاستخدام:</b>\n' +
-        '• <code>/setkey openrouter sk-or-v1-...</code>\n' +
-        '• <code>/setkey groq gsk_...</code>\n' +
-        '• <code>/setkey pollinations sk_...</code>',
+      '🔑 <b>إضافة المفاتيح المجانية (تقدر تضيف أكثر من مزوّد للتبديل التلقائي!):</b>\n' +
+        '• <code>/setkey gemini AIza...</code> (الأعلى مجاناً + صور)\n' +
+        '• <code>/setkey cf ACCOUNT_ID:TOKEN</code> (10,000 نيورون يومياً)\n' +
+        '• <code>/setkey groq gsk_...</code> (دردشة سريعة + صوت عربي)\n' +
+        '• <code>/setkey nvidia nvapi-...</code> (نماذج NVIDIA المجانية)\n' +
+        '• <code>/setkey openrouter sk-or-...</code> (openrouter/free)\n' +
+        '• <code>/setkey pollinations sk_...</code> (فيديو + صور HD)\n\n' +
+        '💡 يمكنك أيضاً وضع أكثر من مفتاح لنفس المزوّد مفصولة بفاصلة <code>key1,key2</code> لمضاعفة الحد!',
       { parse_mode: 'HTML' }
     );
   }
@@ -273,7 +283,7 @@ export async function handleCommand(message, command, args) {
       console.error('buildWebsite error:', err);
       const msg =
         err?.code === 'SHARED_FREE_LIMIT'
-          ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً (بدون بطاقة) من console.groq.com/keys عبر /setkey groq gsk_... أو من openrouter.ai/keys عبر /setkey openrouter sk-or-...'
+          ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً عبر /setkey gemini AIza... أو /setkey cf ACCOUNT_ID:TOKEN أو /setkey groq gsk_...'
           : `⚠️ تعذّر بناء الموقع: ${err?.message || 'خطأ غير متوقع'}`;
       await send(chatId, msg);
     }
@@ -318,7 +328,8 @@ export async function handleCommand(message, command, args) {
         await send(
           chatId,
           '💡 لتجميع ملف <b>APK حقيقي</b> وإرساله هنا تلقائياً مجاناً عبر GitHub Actions، اربط مستودعك بالأمر:\n' +
-            '<code>/setgithub username/repo ghp_token</code>',
+            '<code>/setgithub username/repo ghp_token</code>\n' +
+            '(تأكد أن التوكن يملك صلاحيتي <b>repo + workflow</b> أو <b>Contents + Actions: Read &amp; write</b>).',
           { parse_mode: 'HTML' }
         );
       }
@@ -326,7 +337,7 @@ export async function handleCommand(message, command, args) {
       console.error('buildAndroidApp error:', err);
       const msg =
         err?.code === 'SHARED_FREE_LIMIT'
-          ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً (بدون بطاقة) من console.groq.com/keys عبر /setkey groq gsk_... أو من openrouter.ai/keys عبر /setkey openrouter sk-or-...'
+          ? '⚡ السيرفر المجاني بدون مفتاح مشغول حالياً. أضف مفتاحاً مجانياً عبر /setkey gemini AIza... أو /setkey cf ACCOUNT_ID:TOKEN أو /setkey groq gsk_...'
           : `⚠️ تعذّر بناء التطبيق: ${err?.message || 'خطأ غير متوقع'}`;
       await send(chatId, msg);
     }

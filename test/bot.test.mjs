@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { resetState, state, BotApiError } from './mock-sdk.mjs';
-import { uint8ArrayToBase64, detectImageMime } from '../tgcloud/lib/openrouter.js';
+import { uint8ArrayToBase64, base64ToUint8Array, detectImageMime } from '../tgcloud/lib/openrouter.js';
 import { markdownToTelegramHtml, splitTelegramText } from '../tgcloud/lib/ui.js';
 import { extractHtmlDocument } from '../tgcloud/lib/builders.js';
 import messageHandler from '../tgcloud/handlers/message.js';
@@ -35,11 +35,13 @@ function jsonResponse(obj, status = 200) {
   };
 }
 
-test('uint8ArrayToBase64, detectImageMime, HTML escaping & splitting', () => {
+test('uint8ArrayToBase64, base64ToUint8Array, detectImageMime, HTML escaping & splitting', () => {
   for (const len of [0, 1, 2, 3, 3071, 3072, 3073]) {
     const bytes = new Uint8Array(len);
     for (let i = 0; i < len; i += 1) bytes[i] = (i * 37 + 13) & 0xff;
-    assert.equal(uint8ArrayToBase64(bytes), Buffer.from(bytes).toString('base64'));
+    const encoded = uint8ArrayToBase64(bytes);
+    assert.equal(encoded, Buffer.from(bytes).toString('base64'));
+    assert.deepEqual(base64ToUint8Array(encoded), bytes);
   }
   assert.equal(detectImageMime(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0])), 'image/png');
   assert.match(markdownToTelegramHtml('**bold** `a < b`'), /<b>bold<\/b> <code>a &lt; b<\/code>/);
@@ -111,7 +113,7 @@ test('voice-to-voice: transcribes voice with Groq Whisper, replies with Groq Orp
     if (url.includes('/audio/transcriptions')) {
       return jsonResponse({ text: 'ما هو الطقس اليوم في القاهرة؟' });
     }
-    if (url.includes('openrouter.ai')) {
+    if (url.includes('/chat/completions')) {
       return jsonResponse({ choices: [{ message: { content: 'الجو مشمس ولطيف اليوم في القاهرة.' } }] });
     }
     if (url.includes('/audio/speech')) {
@@ -175,7 +177,58 @@ test('free image generation (/img) and background video generation (/video + tas
   assert.equal(videoCall.params.video.type, 'video/mp4');
 });
 
-test('website builder (/site) and Android APK GitHub Actions pipeline (/android)', async () => {
+test('multi-provider free AI failover (Gemini 429 -> Cloudflare) & Cloudflare FLUX image', async () => {
+  resetState();
+  await messageHandler({
+    message_id: 40,
+    chat: { id: 100, type: 'private' },
+    from: { id: 555, is_bot: false },
+    text: '/setkey gemini AIza_k1,AIza_k2',
+  });
+  await messageHandler({
+    message_id: 41,
+    chat: { id: 100, type: 'private' },
+    from: { id: 555, is_bot: false },
+    text: '/setkey cf acc123:cf_tok456',
+  });
+
+  const fakeJpg = new Uint8Array(800);
+  fakeJpg.set([0xff, 0xd8, 0xff, 0xe0]);
+
+  state.fetchHandler = async (url) => {
+    if (url.includes('generativelanguage.googleapis.com')) {
+      return jsonResponse({ error: { message: 'quota exceeded' } }, 429);
+    }
+    if (url.includes('api.cloudflare.com') && url.includes('/chat/completions')) {
+      return jsonResponse({ choices: [{ message: { content: 'رد ناجح من Cloudflare المجاني!' } }] });
+    }
+    if (url.includes('api.cloudflare.com') && url.includes('flux-1-schnell')) {
+      return jsonResponse({ success: true, result: { image: uint8ArrayToBase64(fakeJpg) } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  await messageHandler({
+    message_id: 42,
+    chat: { id: 100, type: 'private' },
+    from: { id: 555, is_bot: false },
+    text: 'اختبار التبديل التلقائي',
+  });
+  const replyMsg = state.apiCalls.filter((c) => c.method === 'sendMessage').at(-1);
+  assert.match(replyMsg.params.text, /Cloudflare/);
+
+  await messageHandler({
+    message_id: 43,
+    chat: { id: 100, type: 'private' },
+    from: { id: 555, is_bot: false },
+    text: '/img sunset pyramid',
+  });
+  const photoCall = state.apiCalls.find((c) => c.method === 'sendPhoto');
+  assert.ok(photoCall);
+  assert.equal(photoCall.params.photo.type, 'image/jpeg');
+});
+
+test('website builder (/site), Android APK pipeline, and friendly GitHub 403 permission error', async () => {
   resetState();
   state.kv.set('config:openrouter_api_key', 'sk-or-test');
   state.kv.set('config:github_repo', 'myuser/my-apk-repo');
@@ -228,6 +281,30 @@ test('website builder (/site) and Android APK GitHub Actions pipeline (/android)
   assert.ok(ghPut, 'Expected GitHub commit of generated app HTML');
   assert.ok(ghDispatch, 'Expected GitHub Actions workflow_dispatch trigger');
   assert.equal(JSON.parse(ghDispatch.init.body).inputs.chat_id, '100');
+
+  // 3. GitHub 403 permission error gives actionable Arabic guidance
+  state.fetchHandler = async (url, init) => {
+    if (url.includes('openrouter.ai')) {
+      return jsonResponse({
+        choices: [{ message: { content: '<!DOCTYPE html><html><title>TestApp</title></html>' } }],
+      });
+    }
+    if (url.includes('/contents/') && init.method === 'GET') {
+      return jsonResponse({ sha: 'oldsha' });
+    }
+    if (url.includes('/contents/') && init.method === 'PUT') {
+      return jsonResponse({ message: 'Resource not accessible by personal access token' }, 403);
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+  await messageHandler({
+    message_id: 32,
+    chat: { id: 100, type: 'private' },
+    from: { id: 555, is_bot: false },
+    text: '/android تطبيق اختبار',
+  });
+  const errMsg = state.apiCalls.filter((c) => c.method === 'sendMessage').at(-1);
+  assert.match(errMsg.params.text, /repo \+ workflow/);
 });
 
 test('tgcloud modules strictly obey V8 isolate runtime constraints', () => {

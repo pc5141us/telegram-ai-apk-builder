@@ -8,8 +8,8 @@ import {
   POLLINATIONS_FREE_IMAGE_BASE,
   POLLINATIONS_GEN_BASE,
 } from './config.js';
-import { getKey } from './keys.js';
-import { detectImageMime, readResponseBytes } from './openrouter.js';
+import { getKey, getKeysList } from './keys.js';
+import { base64ToUint8Array, detectImageMime, readResponseBytes } from './openrouter.js';
 
 function randomSeed() {
   return Math.floor(Math.random() * 1_000_000_000);
@@ -27,10 +27,44 @@ export function cleanTextForSpeech(text, maxChars = 600) {
     .slice(0, maxChars);
 }
 
-// 1. Free Image Generation: Pollinations (keyed HD if configured, otherwise Free Classic with ZERO key!).
+// 1. Free Image Generation: Cloudflare Workers AI FLUX (free 10K Neurons/day) -> Pollinations (keyed or classic).
 export async function generateImage(prompt) {
   const cleanPrompt = (prompt ?? '').trim();
   if (!cleanPrompt) throw new Error('اكتب وصفاً للصورة المطلوبة.');
+
+  const cfKeys = await getKeysList('cloudflare');
+  for (const pair of cfKeys) {
+    const idx = pair.indexOf(':');
+    if (idx <= 0) continue;
+    const accountId = pair.slice(0, idx).trim();
+    const cfToken = pair.slice(idx + 1).trim();
+    if (!accountId || !cfToken) continue;
+    try {
+      const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
+      const cfRes = await fetch(cfUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ prompt: cleanPrompt, num_steps: 4 }),
+      });
+      if (cfRes.ok) {
+        const data = await cfRes.json().catch(() => null);
+        const b64 = data?.result?.image;
+        if (b64) {
+          const bytes = base64ToUint8Array(b64);
+          if (bytes.length >= 500) {
+            const mime = detectImageMime(bytes, 'image/jpeg');
+            const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+            return { bytes, mime, ext };
+          }
+        }
+      }
+    } catch (cfErr) {
+      console.warn('Cloudflare FLUX fallback:', cfErr?.message);
+    }
+  }
 
   const polliKey = await getKey('pollinations');
   const encoded = encodeURIComponent(cleanPrompt);

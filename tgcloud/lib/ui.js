@@ -86,14 +86,23 @@ export async function sendLongReply(api, chatId, rawMarkdown, extra = {}) {
 }
 
 export function buildMainView(settings, session, messageCount, keys) {
-  const aiStatus = keys.openrouter
-    ? escapeHtml(getModelLabel(settings.model))
-    : '🆓 مجاني فوري (بدون مفتاح!)';
+  const activeProviders = [
+    keys.gemini && 'Gemini',
+    keys.cloudflare && 'Cloudflare',
+    keys.groq && 'Groq',
+    keys.nvidia && 'NVIDIA',
+    keys.openrouter && 'OpenRouter',
+  ].filter(Boolean);
+
+  const aiStatus =
+    activeProviders.length > 0
+      ? `✅ تبديل تلقائي (${activeProviders.join(' + ')})`
+      : '🆓 وضع تجريبي (أضف Gemini أو Cloudflare أو Groq لمضاعفة الحدود مجاناً)';
 
   const text =
     '🤖 <b>المساعد الذكي الشامل (مجاني 100%)</b>\n\n' +
     `📂 <b>الجلسة النشطة:</b> ${escapeHtml(session.title)} (${messageCount} رسالة)\n` +
-    `🧠 <b>الذكاء الاصطناعي:</b> ${aiStatus}\n` +
+    `🧠 <b>المزوّدات:</b> ${escapeHtml(aiStatus)}\n` +
     `🎙 <b>الصوت:</b> ${escapeHtml(settings.voiceId || 'fahad')}\n\n` +
     'أرسل <b>نصاً</b>، <b>صورة</b>، أو <b>رسالة صوتية</b> مباشرة، أو استخدم الأوامر:\n' +
     '• <code>/img وصف</code> — توليد صورة مجاناً\n' +
@@ -172,21 +181,18 @@ export function buildVoicesView(currentVoice) {
 }
 
 export function buildToolsView(keys) {
-  const ok = (v) => (v ? '✅ جاهز' : '🔑 اختياري (مفتاح مجاني)');
+  const ok = (v) => (v ? '✅ جاهز' : '🔑 مفتاح مجاني');
   return {
     text:
-      '🧰 <b>أدوات المساعد الشامل (مجانية 100%)</b>\n\n' +
-      `• <b>الدردشة والصور والمواقع:</b> ✅ يعمل فوراً بدون مفتاح!\n` +
-      `• <b>توليد الصور:</b> ✅ يعمل فوراً (<code>/img وصف</code>)\n` +
-      `• <b>المواقع:</b> ✅ يعمل فوراً (<code>/site وصف الموقع</code>)\n` +
-      `• <b>الرد الصوتي:</b> ${ok(keys.groq)} (أرسل رسالة صوتية مباشرة)\n` +
-      `• <b>الفيديو:</b> ${ok(keys.pollinations)} (<code>/video وصف الفيديو</code>)\n` +
-      `• <b>تطبيقات أندرويد APK:</b> ${keys.github ? `✅ مربوط بـ <code>${escapeHtml(keys.githubRepo)}</code>` : '⚠️ يعطي معاينة HTML + يبني APK بعد ربط GitHub'}\n\n` +
-      '<b>أوامر المفاتيح الاختيارية (في الخاص فقط):</b>\n' +
-      '• <code>/setkey openrouter sk-or-...</code> (نماذج إضافية)\n' +
-      '• <code>/setkey groq gsk_...</code> (للصوت)\n' +
-      '• <code>/setkey pollinations sk_...</code> (للفيديو)\n' +
-      '• <code>/setgithub user/repo ghp_...</code> (لبناء APK)',
+      '🧰 <b>أدوات ومزوّدات المساعد الشامل (مجانية 100%)</b>\n\n' +
+      `• <b>Gemini Free:</b> ${ok(keys.gemini)} (الأعلى مجاناً + صور)\n` +
+      `• <b>Cloudflare AI:</b> ${ok(keys.cloudflare)} (10,000 نيورون يومياً)\n` +
+      `• <b>Groq Free:</b> ${ok(keys.groq)} (300/يوم + رد صوتي عربي)\n` +
+      `• <b>NVIDIA NIM:</b> ${ok(keys.nvidia)} (نماذج DGX مجانية)\n` +
+      `• <b>OpenRouter Free:</b> ${ok(keys.openrouter)} (50/يوم + صور)\n` +
+      `• <b>الفيديو:</b> ${ok(keys.pollinations)} (<code>/video وصف</code>)\n` +
+      `• <b>أندرويد APK:</b> ${keys.github ? `✅ <code>${escapeHtml(keys.githubRepo)}</code>` : '🔑 <code>/setgithub</code>'}\n\n` +
+      '💡 أضف أكثر من مزوّد (أو أكثر من مفتاح بفاصلة <code>k1,k2</code>) وسيتبدّل البوت تلقائياً بينهم بحدود ضخمة!',
     reply_markup: {
       inline_keyboard: [[{ text: '⬅️ رجوع', callback_data: 'ui:main' }]],
     },
@@ -196,12 +202,12 @@ export function buildToolsView(keys) {
 export function buildSettingsView(settings, session, messageCount, keys) {
   const flag = (v) => (v ? '✅' : '❌');
   const text =
-    '⚙️ <b>الإعدادات وحالة الخدمات المجانية</b>\n\n' +
+    '⚙️ <b>الإعدادات وحالة التبديل التلقائي المجاني</b>\n\n' +
     `• <b>الجلسة:</b> ${escapeHtml(session.title)} (${messageCount} رسالة)\n` +
-    `• <b>النموذج:</b> <code>${escapeHtml(settings.model)}</code>\n` +
     `• <b>الذاكرة:</b> ${settings.memoryEnabled ? '✅ مفعّلة' : '⏸ معطّلة'}\n` +
-    `• <b>OpenRouter:</b> ${flag(keys.openrouter)} | <b>Groq صوت:</b> ${flag(keys.groq)}\n` +
-    `• <b>Pollinations فيديو:</b> ${flag(keys.pollinations)} | <b>GitHub APK:</b> ${flag(keys.github)}`;
+    `• <b>Gemini:</b> ${flag(keys.gemini)} | <b>Cloudflare:</b> ${flag(keys.cloudflare)} | <b>Groq:</b> ${flag(keys.groq)}\n` +
+    `• <b>NVIDIA:</b> ${flag(keys.nvidia)} | <b>OpenRouter:</b> ${flag(keys.openrouter)}\n` +
+    `• <b>Pollinations:</b> ${flag(keys.pollinations)} | <b>GitHub APK:</b> ${flag(keys.github)}`;
 
   return {
     text,
